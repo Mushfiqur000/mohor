@@ -1,4 +1,4 @@
-// Meta Pixel (browser) + server relay (/api/track → Conversions API), sharing
+// Meta Pixel (browser) + same-origin server relay (/capi → Conversions API), sharing
 // event ids so Meta de-duplicates them. Purchase is sent by the server only.
 
 const PIXEL_ID = '920711640501746';
@@ -32,7 +32,7 @@ export function track(event, data = {}) {
     if (data.contents) { custom.content_ids = data.contents.map(c => c.id); custom.content_type = 'product'; }
     window.fbq?.('track', event, custom, { eventID: eventId });
     const body = JSON.stringify({ event, eventId, value: data.value, contents: data.contents, url: location.href });
-    navigator.sendBeacon?.('/api/track', new Blob([body], { type: 'application/json' }))
-      || fetch('/api/track', { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'application/json' } }).catch(() => {});
+    navigator.sendBeacon?.('/capi', new Blob([body], { type: 'application/json' }))
+      || fetch('/capi', { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'application/json' } }).catch(() => {});
   } catch { /* analytics must never break the page */ }
 }

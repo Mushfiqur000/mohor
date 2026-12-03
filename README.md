@@ -1,4 +1,4 @@
-# Mohor Clothings — mohor.me
+# Mohor Clothings
 
 Heritage womenswear from Sylhet. Mobile-first storefront and admin panel, running on **Cloudflare Workers + D1** (free plan).
 
