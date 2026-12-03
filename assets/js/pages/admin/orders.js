@@ -172,7 +172,7 @@ export function printInvoice(o) {
     body{font:14px/1.5 Georgia,serif;color:#1f1915;margin:32px}h1{font-weight:400;letter-spacing:.2em;margin:0}table{width:100%;border-collapse:collapse;margin:20px 0}
     td,th{padding:8px;border-bottom:1px solid #e6dccf;text-align:left}td.r,th.r{text-align:right}.muted{color:#84776c}.tot td{border:0}.head{display:flex;justify-content:space-between;border-bottom:2px solid #6b1e2e;padding-bottom:12px}
   </style></head><body>
-    <div class="head"><div><h1>MOHOR</h1><div class="muted">mohor.me · Sylhet</div></div><div><strong>${t('admInvoice')} #${o.id}</strong><br><span class="muted">${dateTime(o.createdAt)}</span><br>${o.status}</div></div>
+    <div class="head"><div><h1>MOHOR</h1><div class="muted">Sylhet</div></div><div><strong>${t('admInvoice')} #${o.id}</strong><br><span class="muted">${dateTime(o.createdAt)}</span><br>${o.status}</div></div>
     <p><strong>${o.customerName}</strong><br>${o.customerPhone}<br>${o.deliveryAddress}</p>
     <table><thead><tr><th>Item</th><th>Qty</th><th class="r">Price</th><th class="r">Total</th></tr></thead><tbody>
     ${o.items.map(i => html`<tr><td>${i.title}<br><span class="muted">${[i.size, i.color].filter(Boolean).join(' · ')}</span></td><td>${i.qty}</td><td class="r">${tk(i.price)}</td><td class="r">${tk(i.lineTotal ?? i.price * i.qty)}</td></tr>`)}

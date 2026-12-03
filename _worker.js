@@ -1,8 +1,7 @@
 // ==========================================================================
 // MOHOR CLOTHINGS — Cloudflare Worker API (v2)
-// Runs only for /api/* (see wrangler.jsonc "run_worker_first"). Every other
-// request is served straight from static assets, so the free plan's daily
-// invocation budget is spent on the API alone.
+// Handles API requests plus dynamic SEO routes; other requests are served
+// straight from static assets.
 //
 // Bindings
 //   DB              D1 database (mohor-db)
@@ -266,8 +265,8 @@ async function productSitemap(request, env) {
   const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
   const origin = publicOrigin(request, env);
   const products = results.map(row => normalizeProduct(row, env))
-    .filter(product => product.status === 'active')
-  const categories = [...new Set(products.map(product => product.category).filter(Boolean))];
+    .filter(product => product.status === 'active' && !isLegacyProductId(product.id));
+  const categories = [...new Set(products.map(product => String(product.category || '').toLowerCase()).filter(Boolean))];
   const categoryUrls = categories.map(category => `<url><loc>${xmlEscape(`${origin}/shop?cat=${encodeURIComponent(category)}`)}</loc></url>`).join('');
   const urls = products.map(product => {
       const loc = `${origin}/product?id=${encodeURIComponent(product.id)}`;
@@ -284,19 +283,9 @@ async function productSitemap(request, env) {
 
 async function productHtml(request, env) {
   const id = new URL(request.url).searchParams.get('id');
-  if (!id) return null;
-  const row = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(id).first();
-  const product = row && normalizeProduct(row, env);
-  if (!product || product.status !== 'active') {
-    const notFound = await env.ASSETS.fetch(new Request(new URL('/404.html', request.url), {
-      method: 'GET',
-      headers: request.headers,
-    }));
-    return new Response(notFound.body, {
-      status: 404,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300', 'X-Robots-Tag': 'noindex' },
-    });
-  }
+  if (id === null) return null;
+  const product = await getActiveProduct(id, env);
+  if (!product || product.status !== 'active') return productNotFound(request, env);
   const asset = await env.ASSETS.fetch(new Request(new URL('/product.html', request.url), { method: 'GET', headers: request.headers }));
   if (!asset.ok) return null;
   const title = String(product.title?.en || product.title || 'Product');
@@ -339,6 +328,33 @@ async function productHtml(request, env) {
   });
 }
 
+function isLegacyProductId(id) {
+  return id === '1' || id === '2' || /^sample-/i.test(String(id || ''));
+}
+
+async function getActiveProduct(id, env) {
+  if (!id || isLegacyProductId(id)) return null;
+  await ensureSchema(env);
+  const row = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(id).first();
+  const product = row && normalizeProduct(row, env);
+  return product?.status === 'active' ? product : null;
+}
+
+async function productNotFound(request, env) {
+  const notFound = await env.ASSETS.fetch(new Request(new URL('/404.html', request.url), {
+    method: 'GET',
+    headers: request.headers,
+  }));
+  return new Response(notFound.body, {
+    status: 404,
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'public, max-age=300',
+      'X-Robots-Tag': 'noindex',
+    },
+  });
+}
+
 function productCardHtml(product) {
   const title = String(product.title?.en || product.title || product.id);
   const image = product.thumbnail || product.images?.[0] || '';
@@ -347,24 +363,30 @@ function productCardHtml(product) {
 
 async function shopHtml(request, env) {
   const url = new URL(request.url);
-  const category = String(url.searchParams.get('cat') || '').trim().toLowerCase();
-  if (!category) return null;
+  await ensureSchema(env);
+  const categories = [...new Set(
+    [...url.searchParams.getAll('cat'), ...url.searchParams.getAll('category')]
+      .flatMap(value => value.split(','))
+      .map(value => value.trim().toLowerCase())
+      .filter(Boolean),
+  )];
   const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
   const products = results.map(row => normalizeProduct(row, env))
-    .filter(product => product.status === 'active' && product.category === category);
-  if (!products.length) {
+    .filter(product => product.status === 'active'
+      && (!categories.length || categories.includes(String(product.category || '').toLowerCase())));
+  if (categories.length && !products.length) {
     return new Response('<!doctype html><title>Category not found — MOHOR</title><h1>Category not found</h1>', {
       status: 404,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex' },
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex', 'Cache-Control': 'public, max-age=300' },
     });
   }
   const asset = await env.ASSETS.fetch(new Request(new URL('/shop.html', request.url), { headers: request.headers }));
   if (!asset.ok) return null;
   const html = await asset.text();
   const origin = publicOrigin(request, env);
-  const hasFilters = [...url.searchParams.keys()].some(key => key !== 'cat');
-  const canonical = hasFilters ? `${origin}/shop?cat=${encodeURIComponent(category)}` : `${origin}/shop?cat=${encodeURIComponent(category)}`;
-  const title = `${category.replace(/-/g, ' ')} — MOHOR Clothing`;
+  const category = categories.length ? categories.join(',') : '';
+  const canonical = category ? `${origin}/shop?cat=${encodeURIComponent(category)}` : `${origin}/shop`;
+  const title = category ? `${category.replace(/-/g, ' ')} — MOHOR Clothing` : 'Shop the collection — MOHOR Clothing';
   return new Response(html
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(title)}</title>`)
     .replace(/<link rel="canonical" href="[^"]*">/i, `<link rel="canonical" href="${escapeHtml(canonical)}">`)
@@ -380,7 +402,7 @@ function redirectResponse(location) {
 
 function robotsText(request, env) {
   const origin = publicOrigin(request, env);
-  return `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /api/\nDisallow: /account\nDisallow: /checkout\nDisallow: /order-success\nDisallow: /orders\nDisallow: /cart\nDisallow: /wishlist\nSitemap: ${origin}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /login\nDisallow: /api/\nDisallow: /account\nDisallow: /checkout\nDisallow: /order-success\nDisallow: /orders\nDisallow: /cart\nDisallow: /wishlist\nSitemap: ${origin}/sitemap.xml\n`;
 }
 
 function createContext(request, env, ctx) {
@@ -506,7 +528,7 @@ function publicImageUrl(value, env) {
     try {
       const parsed = new URL(raw);
       const baseHost = new URL(base).hostname;
-      if (parsed.hostname === baseHost) return `${base}/${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
+      if (isR2ImageHost(parsed.hostname, baseHost)) return `${base}/${parsed.pathname.replace(/^\/+/, '')}${parsed.search}`;
       return parsed.href;
     } catch { return ''; }
   }
@@ -521,8 +543,13 @@ function imageKey(value, env = {}) {
     const parsed = new URL(raw);
     const configuredUrl = String(env.R2_PUBLIC_URL || '');
     const publicHost = configuredUrl ? new URL(configuredUrl).hostname : '';
-    return publicHost && parsed.hostname === publicHost ? parsed.pathname.replace(/^\/+/, '') : raw;
+    return publicHost && isR2ImageHost(parsed.hostname, publicHost) ? parsed.pathname.replace(/^\/+/, '') : raw;
   } catch { return ''; }
+}
+
+function isR2ImageHost(hostname, configuredHost) {
+  return hostname === configuredHost
+    || (hostname.toLowerCase().startsWith('images.') && configuredHost.toLowerCase().startsWith('images.'));
 }
 
 function normalizeProduct(row, env = {}) {
@@ -1011,7 +1038,7 @@ route('GET', '/api/products', async c => {
     return c.json(product, 200, { 'Cache-Control': includeHidden ? 'no-store' : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' });
   }
   const { results = [] } = await c.env.DB.prepare('SELECT * FROM products').all();
-  const products = results.map(normalizeProduct)
+  const products = results.map(row => normalizeProduct(row, c.env))
     .filter(p => includeHidden || p.status === 'active')
     .sort((a, b) => a.displayOrder - b.displayOrder || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
   return c.json(products, 200, { 'Cache-Control': includeHidden ? 'no-store' : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' });
@@ -1517,6 +1544,23 @@ export default {
     }
     if (url.pathname === '/product.html') {
       if (!url.searchParams.has('id')) return redirectResponse(`${publicOrigin(request, env)}/shop`);
+      const product = await getActiveProduct(url.searchParams.get('id'), env);
+      if (!product) {
+        const notFound = await productNotFound(request, env);
+        return request.method === 'HEAD'
+          ? new Response(null, { status: notFound.status, headers: notFound.headers })
+          : notFound;
+      }
+      return redirectResponse(`${publicOrigin(request, env)}/product?id=${encodeURIComponent(url.searchParams.get('id'))}`);
+    }
+    if (url.pathname === '/product/' && url.searchParams.has('id')) {
+      const product = await getActiveProduct(url.searchParams.get('id'), env);
+      if (!product) {
+        const notFound = await productNotFound(request, env);
+        return request.method === 'HEAD'
+          ? new Response(null, { status: notFound.status, headers: notFound.headers })
+          : notFound;
+      }
       return redirectResponse(`${publicOrigin(request, env)}/product?id=${encodeURIComponent(url.searchParams.get('id'))}`);
     }
     if ((url.pathname === '/product' || url.pathname === '/product/') && url.searchParams.has('id')) {
@@ -1527,6 +1571,10 @@ export default {
           : response;
       } catch (error) {
         console.error('Product metadata generation failed', error?.stack || error);
+        return new Response('Product temporarily unavailable', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
       }
     }
 
@@ -1536,6 +1584,10 @@ export default {
         if (response) return response;
       } catch (error) {
         console.error('Shop rendering failed', error?.stack || error);
+        return new Response('Shop temporarily unavailable', {
+          status: 503,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
       }
     }
 

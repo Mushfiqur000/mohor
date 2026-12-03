@@ -7,8 +7,8 @@
   "assets": {
     "directory": ".",
     "binding": "ASSETS",
-    // Dynamic API, sitemap and product routes wake the Worker; pages, CSS, JS and images are served
-    // directly from Cloudflare's edge (free, unmetered).
+    // Dynamic API, SEO, product and shop routes wake the Worker; static assets
+    // are served directly from Cloudflare's edge.
     "run_worker_first": ["/api/*", "/capi", "/sitemap.xml", "/robots.txt", "/product*", "/shop*"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page"
@@ -17,8 +17,8 @@
     { "binding": "DB", "database_name": "mohor-db", "database_id": "eb1b375e-a0aa-413f-80b2-130082b97b16" }
   ],
   "routes": [
-    { "pattern": "mohor.me", "custom_domain": true },
-    { "pattern": "www.mohor.me", "custom_domain": true }
+    { "pattern": "mohorclothing.com", "custom_domain": true },
+    { "pattern": "www.mohorclothing.com", "custom_domain": true }
   ],
   "previews": {
     "d1_databases": [
@@ -26,13 +26,13 @@
     ]
   },
   // Uncomment and set your bucket name to upload images straight to R2
-  // (the bucket served at images.mohor.me). Otherwise the legacy
+  // (the bucket served at the configured image domain). Otherwise the legacy
   // mohor-uploader worker is used via UPLOADER_URL + UPLOADER_SECRET.
   // "r2_buckets": [ { "binding": "IMAGES", "bucket_name": "YOUR-BUCKET-NAME" } ],
   "vars": {
     "ADMIN_EMAIL": "mushfiqurrahman2222@gmail.com",
-    "PUBLIC_ORIGIN": "https://mohor.me",
-    "R2_PUBLIC_URL": "https://images.mohor.me/",
+    "PUBLIC_ORIGIN": "https://mohorclothing.com",
+    "R2_PUBLIC_URL": "https://images.mohorclothing.com/",
     "UPLOADER_URL": "https://mohor-uploader.2022731073.workers.dev/",
     "META_PIXEL_ID": "920711640501746"
   },
