@@ -200,13 +200,16 @@ function errorState(retry) {
 }
 
 async function loadCatalog(fresh = false) {
-  mount($('#featured-grid'), skeletonCards(4));
-  mount($('#new-grid'), skeletonCards(4));
+  const hasServerRenderedProducts = Boolean($('#featured-grid')?.querySelector('.card'));
+  if (!hasServerRenderedProducts) {
+    mount($('#featured-grid'), skeletonCards(4));
+    mount($('#new-grid'), skeletonCards(4));
+  }
   try {
     products = await loadProducts({ fresh });
     renderProducts(); renderCategories();
   } catch {
-    errorState(() => loadCatalog(true));
+    if (!hasServerRenderedProducts) errorState(() => loadCatalog(true));
     renderCategories();
   }
 }

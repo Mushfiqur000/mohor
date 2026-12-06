@@ -1,9 +1,12 @@
 User-agent: *
 Allow: /
 Disallow: /admin
+Allow: /api/products
+Allow: /api/banners
+Allow: /api/settings
 Disallow: /api/
 Disallow: /account
 Disallow: /checkout
 Disallow: /order-success
 
-Sitemap: /sitemap.xml
+Sitemap: https://mohorclothing.com/sitemap.xml

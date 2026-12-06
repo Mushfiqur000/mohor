@@ -361,6 +361,56 @@ function productCardHtml(product) {
   return `<article class="product-card ssr-product-card"><a href="/product?id=${encodeURIComponent(product.id)}"><img src="${escapeHtml(image)}" alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy"><h2>${escapeHtml(title)}</h2><p>৳ ${escapeHtml(product.price)}</p></a></article>`;
 }
 
+function homeProductCardHtml(product, eager = false) {
+  const title = String(product.title?.en || product.title || product.id);
+  const image = product.thumbnail || product.images?.[0] || '';
+  if (!image) return '';
+  const url = `/product?id=${encodeURIComponent(product.id)}`;
+  const originalPrice = product.originalPrice > product.price ? product.originalPrice : 0;
+  const price = Math.round(product.price).toLocaleString('en-IN');
+  const original = originalPrice ? `<s class="price-was">৳ ${Math.round(originalPrice).toLocaleString('en-IN')}</s>` : '';
+  const category = String(product.category || 'other').replace(/-/g, ' ');
+  return `<article class="card" data-id="${escapeHtml(product.id)}"><div class="card-media"><a class="card-media-link" href="${url}" aria-label="${escapeHtml(title)}"><div class="card-slides"><img class="card-slide is-active" src="${escapeHtml(image)}" alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="${eager ? 'eager' : 'lazy'}" decoding="async"${eager ? ' fetchpriority="high"' : ''}></div></a></div><div class="card-info"><p class="card-cat">${escapeHtml(category)}</p><h3 class="card-title"><a href="${url}">${escapeHtml(title)}</a></h3><div class="card-row"><p class="price"><span class="price-now">৳ ${price}</span>${original}</p></div></div></article>`;
+}
+
+function productHasStock(product) {
+  const sizes = Array.isArray(product.sizes) && product.sizes.length ? product.sizes : ['Standard'];
+  const colors = colorKeys(product);
+  return (colors.length ? colors : ['']).some(color => sizes.some(size => stockFor(product, size, color) > 0));
+}
+
+async function homeHtml(request, env) {
+  await ensureSchema(env);
+  const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
+  const products = results.map(row => normalizeProduct(row, env))
+    .filter(product => product.status === 'active' && !isLegacyProductId(product.id))
+    .sort((a, b) => a.displayOrder - b.displayOrder || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const inStock = products.filter(productHasStock);
+  const pool = inStock.length ? inStock : products;
+  const featured = pool.filter(product => product.featured);
+  const featuredProducts = (featured.length >= 4 ? featured : [...featured, ...pool.filter(product => !product.featured)]).slice(0, 8);
+  const newestProducts = [...products]
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+    .slice(0, 10);
+  const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url), {
+    method: 'GET',
+    headers: request.headers,
+  }));
+  if (!asset.ok) return null;
+  const html = await asset.text();
+  const featuredCards = featuredProducts.map((product, index) => homeProductCardHtml(product, index < 2)).join('');
+  const newestCards = newestProducts.map((product, index) => homeProductCardHtml(product, index < 2)).join('');
+  return new Response(html
+    .replace('<div class="grid" id="featured-grid"></div>', `<div class="grid" id="featured-grid">${featuredCards}</div>`)
+    .replace('<div class="rail" id="new-grid"></div>', `<div class="rail" id="new-grid">${newestCards}</div>`), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=60',
+      },
+    });
+}
+
 async function shopHtml(request, env) {
   const url = new URL(request.url);
   await ensureSchema(env);
@@ -402,7 +452,7 @@ function redirectResponse(location) {
 
 function robotsText(request, env) {
   const origin = publicOrigin(request, env);
-  return `User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /login\nDisallow: /api/\nDisallow: /account\nDisallow: /checkout\nDisallow: /order-success\nDisallow: /orders\nDisallow: /cart\nDisallow: /wishlist\nSitemap: ${origin}/sitemap.xml\n`;
+  return `User-agent: *\nAllow: /\nAllow: /api/products\nAllow: /api/banners\nAllow: /api/settings\nDisallow: /admin\nDisallow: /login\nDisallow: /api/\nDisallow: /account\nDisallow: /checkout\nDisallow: /order-success\nDisallow: /orders\nDisallow: /cart\nDisallow: /wishlist\nSitemap: ${origin}/sitemap.xml\n`;
 }
 
 function createContext(request, env, ctx) {
@@ -1537,6 +1587,17 @@ export default {
         status: 200,
         headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
       });
+    }
+
+    if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
+      try {
+        const response = await homeHtml(request, env);
+        if (response) return request.method === 'HEAD'
+          ? new Response(null, { status: response.status, headers: response.headers })
+          : response;
+      } catch (error) {
+        console.error('Home rendering failed', error?.stack || error);
+      }
     }
 
     if ((url.pathname === '/product' || url.pathname === '/product/') && !url.searchParams.has('id')) {
