@@ -6,21 +6,21 @@
 <title>Product — Mohor</title>
 <meta name="description" content="Handcrafted in Sylhet by Mohor Clothings. Cash on delivery, ৳70 inside Sylhet City, ৳140 elsewhere, exchange within 24 hours of delivery.">
 <link rel="canonical" href="/product">
-<script>
-  (() => {
-    const id = new URLSearchParams(location.search).get('id');
-    if (!id) return;
-    const canonical = `${location.origin}/product?id=${encodeURIComponent(id)}`;
-    document.querySelector('link[rel="canonical"]').href = canonical;
-    document.querySelector('meta[property="og:url"]').content = canonical;
-  })();
-</script>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mohor Clothings">
 <meta property="og:title" content="Product — Mohor">
 <meta property="og:description" content="Handcrafted in Sylhet by Mohor Clothings. Cash on delivery, ৳70 inside Sylhet City, ৳140 elsewhere, exchange within 24 hours of delivery.">
 <meta property="og:url" content="/product">
 <meta property="og:image" content="/assets/og-image.jpg">
+<script>
+  (() => {
+    const id = new URLSearchParams(location.search).get('id');
+    if (!id) return;
+    const canonical = `${location.origin}/product?id=${encodeURIComponent(id)}`;
+    document.querySelector('link[rel="canonical"]')?.setAttribute('href', canonical);
+    document.querySelector('meta[property="og:url"]')?.setAttribute('content', canonical);
+  })();
+</script>
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#FAF6F0">
 <link rel="icon" href="/assets/favicon-32.png">
