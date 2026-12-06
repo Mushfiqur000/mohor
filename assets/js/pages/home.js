@@ -5,7 +5,7 @@ import { boot, CONTACT } from '/assets/js/core/layout.js';
 import { html, mount, $, safeUrl, prefersReducedMotion } from '/assets/js/core/dom.js';
 import { t, extend, onLangChange, localized } from '/assets/js/core/i18n.js';
 import { api } from '/assets/js/core/api.js';
-import { loadProducts, loadSettings, pricing, inStock, imageOf, CATEGORIES } from '/assets/js/core/catalog.js';
+import { loadProducts, loadSettings, pricing, inStock, imageOf, cardImage, cardImageSrcset, CATEGORIES } from '/assets/js/core/catalog.js';
 import { renderGrid, bindCards, productCard } from '/assets/js/core/cards.js';
 import { icon, skeletonCards, emptyState } from '/assets/js/core/ui.js';
 
@@ -74,9 +74,15 @@ function renderHero() {
   const b = banners[bannerIndex];
   const src = safeUrl(b.imageUrl);
   if (!src) return;
-  // Drop the bundled srcset so the browser can't keep picking a fallback candidate.
-  img.removeAttribute('srcset'); img.removeAttribute('sizes');
-  img.src = src;
+  // Keep the server-rendered source in place until the selected banner changes.
+  if (img.dataset.bannerUrl !== src) {
+    const optimized = cardImage(src, 640);
+    const srcset = cardImageSrcset(src, [640, 960, 1280, 1920]);
+    img.src = optimized;
+    if (srcset) { img.srcset = srcset; img.sizes = '100vw'; }
+    else { img.removeAttribute('srcset'); img.removeAttribute('sizes'); }
+    img.dataset.bannerUrl = src;
+  }
   img.alt = localized(b.title) || 'Mohor Clothings collection';
   img.style.objectPosition = /^\d{1,3}% \d{1,3}%$/.test(b.objectPosition || '') ? b.objectPosition : '50% 50%';
   const label = localized(b.buttonText) || t('shopNow');
@@ -105,6 +111,7 @@ $('#hero-img').addEventListener('error', () => {
   const img = $('#hero-img');
   if (img.src.includes('/assets/banner-')) return;
   banners = []; $('#hero').classList.remove('has-banner');
+  delete img.dataset.bannerUrl;
   img.src = '/assets/banner-800.webp';
   img.srcset = '/assets/banner-800.webp 800w, /assets/banner-1280.webp 1280w, /assets/banner-1920.webp 1920w, /assets/banner-2560.webp 2560w';
   img.sizes = '100vw'; img.style.objectPosition = '';
@@ -148,11 +155,14 @@ function renderCategories() {
   }).filter(tile => !products.length || tile.count);
   const sale = products.filter(p => pricing(p).onSale);
   if (sale.length) tiles.push({ href: '/shop?sale=1', label: t('catOnSale'), hint: t('catHintSale'), count: sale.length, img: imageOf(sale[0]), sale: true });
-  mount($('#cat-tiles'), tiles.map(tile => html`
-    <a class="cat-tile${tile.sale ? ' is-sale' : ''}" href="${tile.href}">
-      ${tile.img ? html`<img src="${safeUrl(tile.img, '/assets/image-placeholder.svg')}" alt="" loading="lazy" decoding="async" width="400" height="500">` : html`<span class="cat-tile-blank" aria-hidden="true"></span>`}
-      <span class="cat-tile-text"><b>${tile.label}</b><small>${tile.hint}${tile.count ? html` · ${countLabel(tile.count)}` : ''}</small></span>
-    </a>`));
+  mount($('#cat-tiles'), tiles.map(tile => {
+    const srcset = cardImageSrcset(tile.img, [320, 640]);
+    return html`
+      <a class="cat-tile${tile.sale ? ' is-sale' : ''}" href="${tile.href}">
+        ${tile.img ? html`<img src="${safeUrl(cardImage(tile.img, 320), '/assets/image-placeholder.svg')}"${srcset ? html` srcset="${srcset}" sizes="(min-width: 768px) 25vw, 62vw"` : ''} alt="" loading="lazy" decoding="async" width="400" height="500">` : html`<span class="cat-tile-blank" aria-hidden="true"></span>`}
+        <span class="cat-tile-text"><b>${tile.label}</b><small>${tile.hint}${tile.count ? html` · ${countLabel(tile.count)}` : ''}</small></span>
+      </a>`;
+  }));
 }
 
 function renderSale() {
@@ -188,7 +198,7 @@ function renderProducts() {
   const pool = live.length ? live : products;
   const flagged = pool.filter(p => p.featured);
   const featured = (flagged.length >= 4 ? flagged : [...flagged, ...pool.filter(p => !p.featured)]).slice(0, 8);
-  renderGrid(featuredEl, featured, { eagerCount: 2 });
+  renderGrid(featuredEl, featured, { eagerCount: 0 });
   const newest = [...products].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 10);
   $('#new-section').hidden = newest.length < 3;
   mount($('#new-grid'), newest.map(p => productCard(p)));

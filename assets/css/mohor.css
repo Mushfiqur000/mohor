@@ -83,6 +83,7 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 @media (min-width: 900px) { body { padding-bottom: 0; } }
+#app-header:empty { min-height: var(--header-h); }
 :lang(bn) body, :lang(bn) .display { line-height: 1.7; }
 img, svg, video { display: block; max-width: 100%; }
 img { height: auto; }

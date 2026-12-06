@@ -261,6 +261,78 @@ function xmlEscape(value) {
   }[char]));
 }
 
+function imageUrlForWidth(source, width) {
+  try {
+    const image = new URL(source);
+    if (!['images.mohorclothing.com', 'images.mohor.me'].includes(image.hostname.toLowerCase())) return source;
+    const key = decodeURIComponent(image.pathname.replace(/^\/+/, ''));
+    if (!key || key.split('/').includes('..')) return source;
+    return `/cdn-image?key=${encodeURIComponent(key)}&w=${width}`;
+  } catch {
+    return source;
+  }
+}
+
+function responsiveImageAttrs(source, widths = [320, 640, 960], sizes = '(min-width: 1100px) 25vw, (min-width: 640px) 33vw, 50vw') {
+  const escapedSource = escapeHtml(source);
+  const src = imageUrlForWidth(source, widths[0]);
+  if (src === source) return `src="${escapedSource}"`;
+  const srcset = widths.map(width => `${imageUrlForWidth(source, width)} ${width}w`).join(', ');
+  return `src="${escapeHtml(src)}" srcset="${escapeHtml(srcset)}" sizes="${escapeHtml(sizes)}"`;
+}
+
+function responsiveImagePreload(source, widths, sizes) {
+  const src = imageUrlForWidth(source, widths[0]);
+  if (src === source) return `<link rel="preload" as="image" href="${escapeHtml(src)}" fetchpriority="high">`;
+  const srcset = widths.map(width => `${imageUrlForWidth(source, width)} ${width}w`).join(', ');
+  return `<link rel="preload" as="image" href="${escapeHtml(src)}" imagesrcset="${escapeHtml(srcset)}" imagesizes="${escapeHtml(sizes)}" fetchpriority="high">`;
+}
+
+async function resizedImage(request, env) {
+  const url = new URL(request.url);
+  const key = url.searchParams.get('key') || '';
+  const width = Number(url.searchParams.get('w'));
+  if (!key || key.length > 512 || ![320, 640, 960, 1280, 1920].includes(width)
+    || !/\.(?:avif|gif|jpe?g|png|webp)$/i.test(key)
+    || key.includes('\\') || key.split('/').some(part => !part || part === '.' || part === '..')) {
+    return new Response('Invalid image request', { status: 400 });
+  }
+
+  let base;
+  try {
+    base = new URL(env.R2_PUBLIC_URL || 'https://images.mohorclothing.com/');
+  } catch {
+    return new Response('Image storage is not configured', { status: 503 });
+  }
+  if (base.protocol !== 'https:' || !['images.mohorclothing.com', 'images.mohor.me'].includes(base.hostname.toLowerCase())) {
+    return new Response('Image storage is not configured', { status: 503 });
+  }
+  const source = `${base.href.replace(/\/+$/, '')}/${key.split('/').map(encodeURIComponent).join('/')}`;
+  const accept = request.headers.get('Accept') || '';
+  const imageOptions = { width, fit: 'scale-down', quality: 78 };
+  if (/\bimage\/avif\b/i.test(accept)) imageOptions.format = 'avif';
+  else if (/\bimage\/webp\b/i.test(accept)) imageOptions.format = 'webp';
+
+  let response;
+  try {
+    response = await fetch(new Request(source, { headers: { Accept: accept || 'image/*' } }), {
+      cf: { image: imageOptions },
+    });
+  } catch (error) {
+    console.error('Image transformation failed', error?.stack || error);
+    return Response.redirect(source, 307);
+  }
+  if (!response.ok) return Response.redirect(source, 307);
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  headers.set('Vary', 'Accept');
+  headers.set('X-Content-Type-Options', 'nosniff');
+  return new Response(request.method === 'HEAD' ? null : response.body, {
+    status: response.status,
+    headers,
+  });
+}
+
 async function productSitemap(request, env) {
   const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
   const origin = publicOrigin(request, env);
@@ -358,10 +430,10 @@ async function productNotFound(request, env) {
 function productCardHtml(product) {
   const title = String(product.title?.en || product.title || product.id);
   const image = product.thumbnail || product.images?.[0] || '';
-  return `<article class="product-card ssr-product-card"><a href="/product?id=${encodeURIComponent(product.id)}"><img src="${escapeHtml(image)}" alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy"><h2>${escapeHtml(title)}</h2><p>৳ ${escapeHtml(product.price)}</p></a></article>`;
+  return `<article class="product-card ssr-product-card"><a href="/product?id=${encodeURIComponent(product.id)}"><img ${responsiveImageAttrs(image)} alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy" decoding="async"><h2>${escapeHtml(title)}</h2><p>৳ ${escapeHtml(product.price)}</p></a></article>`;
 }
 
-function homeProductCardHtml(product, eager = false) {
+function homeProductCardHtml(product) {
   const title = String(product.title?.en || product.title || product.id);
   const image = product.thumbnail || product.images?.[0] || '';
   if (!image) return '';
@@ -370,7 +442,7 @@ function homeProductCardHtml(product, eager = false) {
   const price = Math.round(product.price).toLocaleString('en-IN');
   const original = originalPrice ? `<s class="price-was">৳ ${Math.round(originalPrice).toLocaleString('en-IN')}</s>` : '';
   const category = String(product.category || 'other').replace(/-/g, ' ');
-  return `<article class="card" data-id="${escapeHtml(product.id)}"><div class="card-media"><a class="card-media-link" href="${url}" aria-label="${escapeHtml(title)}"><div class="card-slides"><img class="card-slide is-active" src="${escapeHtml(image)}" alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="${eager ? 'eager' : 'lazy'}" decoding="async"${eager ? ' fetchpriority="high"' : ''}></div></a></div><div class="card-info"><p class="card-cat">${escapeHtml(category)}</p><h3 class="card-title"><a href="${url}">${escapeHtml(title)}</a></h3><div class="card-row"><p class="price"><span class="price-now">৳ ${price}</span>${original}</p></div></div></article>`;
+  return `<article class="card" data-id="${escapeHtml(product.id)}"><div class="card-media"><a class="card-media-link" href="${url}" aria-label="${escapeHtml(title)}"><div class="card-slides"><img class="card-slide is-active" ${responsiveImageAttrs(image)} alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy" decoding="async"></div></a></div><div class="card-info"><p class="card-cat">${escapeHtml(category)}</p><h3 class="card-title"><a href="${url}">${escapeHtml(title)}</a></h3><div class="card-row"><p class="price"><span class="price-now">৳ ${price}</span>${original}</p></div></div></article>`;
 }
 
 function productHasStock(product) {
@@ -381,7 +453,17 @@ function productHasStock(product) {
 
 async function homeHtml(request, env) {
   await ensureSchema(env);
-  const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
+  const [{ results = [] }, { results: bannerRows = [] }] = await Promise.all([
+    env.DB.prepare('SELECT * FROM products').all(),
+    env.DB.prepare('SELECT * FROM banners').all(),
+  ]);
+  const banners = bannerRows.map(row => ({
+    ...parseRow(row),
+    active: row.active === null || row.active === undefined ? true : Boolean(num(row.active, 1)),
+    displayOrder: num(row.displayOrder),
+  })).filter(banner => banner.active && banner.imageUrl).sort((a, b) => a.displayOrder - b.displayOrder);
+  const banner = banners[0];
+  const bannerImage = banner ? publicImageUrl(banner.imageUrl, env) : '';
   const products = results.map(row => normalizeProduct(row, env))
     .filter(product => product.status === 'active' && !isLegacyProductId(product.id))
     .sort((a, b) => a.displayOrder - b.displayOrder || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
@@ -398,11 +480,21 @@ async function homeHtml(request, env) {
   }));
   if (!asset.ok) return null;
   const html = await asset.text();
-  const featuredCards = featuredProducts.map((product, index) => homeProductCardHtml(product, index < 2)).join('');
-  const newestCards = newestProducts.map((product, index) => homeProductCardHtml(product, index < 2)).join('');
-  return new Response(html
+  const featuredCards = featuredProducts.map(homeProductCardHtml).join('');
+  const newestCards = newestProducts.map(homeProductCardHtml).join('');
+  let page = html
     .replace('<div class="grid" id="featured-grid"></div>', `<div class="grid" id="featured-grid">${featuredCards}</div>`)
-    .replace('<div class="rail" id="new-grid"></div>', `<div class="rail" id="new-grid">${newestCards}</div>`), {
+    .replace('<div class="rail" id="new-grid"></div>', `<div class="rail" id="new-grid">${newestCards}</div>`);
+  if (bannerImage) {
+    const title = banner.title && typeof banner.title === 'object' ? banner.title.en || banner.title.bn || '' : banner.title;
+    const hero = `<img id="hero-img" ${responsiveImageAttrs(bannerImage, [640, 960, 1280, 1920], '100vw')} alt="${escapeHtml(title || 'Mohor Clothings collection')}" width="1920" height="731" fetchpriority="high" decoding="async" data-banner-url="${escapeHtml(bannerImage)}">`;
+    const preload = responsiveImagePreload(bannerImage, [640, 960, 1280, 1920], '100vw');
+    page = page
+      .replace('<section class="hero" id="hero"', '<section class="hero has-banner" id="hero"')
+      .replace(/<img id="hero-img"[^>]*>/i, hero)
+      .replace(/<link rel="preload" as="image"[^>]*>/i, preload);
+  }
+  return new Response(page, {
       status: 200,
       headers: {
         'Content-Type': 'text/html; charset=utf-8',
@@ -1587,6 +1679,10 @@ export default {
         status: 200,
         headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' },
       });
+    }
+
+    if (url.pathname === '/cdn-image' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return resizedImage(request, env);
     }
 
     if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
