@@ -9,7 +9,7 @@
     "binding": "ASSETS",
     // Dynamic API and SEO routes wake the Worker; homepage product cards are
     // rendered before delivery so crawlers can discover new products and images.
-    "run_worker_first": ["/", "/api/*", "/capi", "/sitemap.xml", "/robots.txt", "/product*", "/shop*"],
+    "run_worker_first": ["/", "/api/*", "/capi", "/cdn-image", "/sitemap.xml", "/robots.txt", "/product*", "/shop*"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "404-page"
   },

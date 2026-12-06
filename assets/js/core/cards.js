@@ -3,7 +3,7 @@
 import { html, safeUrl, on, mount } from './dom.js';
 import { t } from './i18n.js';
 import { money } from './format.js';
-import { pricing, inStock, titleOf, imageOf, cardImage, productUrl, colorsOf, stockFor, categoryLabel, totalStock } from './catalog.js';
+import { pricing, inStock, titleOf, imageOf, cardImage, cardImageSrcset, productUrl, colorsOf, stockFor, categoryLabel, totalStock } from './catalog.js';
 import * as wish from './wishlist.js';
 import * as bag from './cart.js';
 import { icon, sheet, toast } from './ui.js';
@@ -25,8 +25,9 @@ export function productCard(p, { eager = false } = {}) {
         <a class="card-media-link" href="${productUrl(p)}" aria-label="${titleOf(p)}">
           <div class="card-slides">
             ${slides.map((src, i) => {
-              const optimized = cardImage(src);
-              return html`<img class="card-slide${i === 0 ? ' is-active' : ''}" data-slide="${i}" src="${safeUrl(optimized, '/assets/image-placeholder.svg')}" alt="" loading="${i === 0 && eager ? 'eager' : 'lazy'}" decoding="async" width="600" height="800">`;
+              const optimized = cardImage(src, 320);
+              const srcset = cardImageSrcset(src);
+              return html`<img class="card-slide${i === 0 ? ' is-active' : ''}" data-slide="${i}" src="${safeUrl(optimized, '/assets/image-placeholder.svg')}"${srcset ? html` srcset="${srcset}" sizes="(min-width: 1100px) 25vw, (min-width: 640px) 33vw, 50vw"` : ''} alt="" loading="${i === 0 && eager ? 'eager' : 'lazy'}" decoding="async" width="600" height="800">`;
             })}
           </div>
         </a>

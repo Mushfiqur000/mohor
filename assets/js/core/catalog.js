@@ -118,12 +118,22 @@ export const imageOf = (p, index = 0) => {
   if (index === 0) return primary;
   return images.filter(src => src !== primary)[index - 1] || primary;
 };
-export const cardImage = source => {
+export const cardImage = (source, width = 640) => {
   if (!source) return '/assets/image-placeholder.svg';
-  if (/images\.mohor\.me/i.test(source) && !/[?&](?:w|width)=/i.test(source)) {
-    return `${source}${source.includes('?') ? '&' : '?'}w=640`;
+  try {
+    const image = new URL(source);
+    if (!['images.mohorclothing.com', 'images.mohor.me'].includes(image.hostname.toLowerCase())) return source;
+    const key = decodeURIComponent(image.pathname.replace(/^\/+/, ''));
+    if (!key || key.split('/').includes('..')) return source;
+    return `/cdn-image?${new URLSearchParams({ key, w: String(width) })}`;
+  } catch {
+    return source;
   }
-  return source;
+};
+export const cardImageSrcset = (source, widths = [320, 640, 960]) => {
+  const small = cardImage(source, 320);
+  if (!small.startsWith('/cdn-image?')) return '';
+  return widths.map(width => `${cardImage(source, width)} ${width}w`).join(', ');
 };
 export const productUrl = p => `/product?id=${encodeURIComponent(p.id)}`;
 
