@@ -6,6 +6,7 @@ import { t, extend, onLangChange, getLang } from '/assets/js/core/i18n.js';
 import { money, number, dateTime, isBdPhone, normalizePhone } from '/assets/js/core/format.js';
 import { icon, toast, busy, copyText } from '/assets/js/core/ui.js';
 import { api } from '/assets/js/core/api.js';
+import { thumbImage } from '/assets/js/core/catalog.js';
 
 const ORDER_STRINGS = {
   en: {
@@ -60,7 +61,7 @@ function detail(o) {
     <section class="panel"><h2 class="panel-title">${t('odStatus')}</h2>${timeline(o.status)}</section>
     <section class="panel"><h2 class="panel-title">${t('odItems')}</h2>
       <ul class="checkout-items">${(o.items || []).map(i => html`<li>
-        <img src="${safeUrl(i.image, '/assets/image-placeholder.svg')}" alt="" width="48" height="64" loading="lazy">
+        <img src="${safeUrl(thumbImage(i.image), '/assets/image-placeholder.svg')}" alt="" width="48" height="64" loading="lazy">
         <div>${i.id ? html`<a class="bag-title" href="/product?id=${encodeURIComponent(i.id)}">${itemTitle(i)}</a>` : html`<span class="bag-title">${itemTitle(i)}</span>`}
         <span class="bag-meta">${i.size && i.size !== 'Standard' ? i.size : ''}${i.color ? ` · ${i.color}` : ''} × ${number(i.qty || 1)}</span></div>
         <span class="price-now">${money(i.lineTotal ?? (Number(i.price) || 0) * (Number(i.qty) || 1))}</span></li>`)}</ul>
@@ -92,11 +93,12 @@ const root = $('#order-root');
 const id = new URLSearchParams(location.search).get('id') || '';
 let order = null;
 
+let typed = { id, phone: '' };
 const verifyForm = (error = '') => html`
   <section class="panel order-verify"><h1 class="h2">${t('odVerifyTitle')}</h1><p class="muted">${t('odVerifyText')}</p>
     <form class="form-grid" id="verify" novalidate>
-      <label class="field"><span>${t('odOrderId')}</span><input class="input" name="id" required value="${id}" autocomplete="off" placeholder="MH…"></label>
-      <label class="field"><span>${t('odPhone')}</span><input class="input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="01XXXXXXXXX"></label>
+      <label class="field"><span>${t('odOrderId')}</span><input class="input" name="id" required value="${typed.id}" autocomplete="off" placeholder="MH…"></label>
+      <label class="field"><span>${t('odPhone')}</span><input class="input" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="01XXXXXXXXX" value="${typed.phone}"></label>
       ${error ? html`<p class="field-error" role="alert">${error}</p>` : ''}
       <button class="btn btn-primary btn-block" type="submit">${t('odView')}</button>
     </form></section>`;
@@ -109,6 +111,12 @@ async function load() {
   }
   if (!order) {
     try { const saved = JSON.parse(sessionStorage.getItem('mohor:last-order') || 'null'); if (saved?.id === id) order = saved; } catch { /* ignore */ }
+    // The checkout snapshot is frozen at "Pending": fetch the live status with the phone it holds.
+    if (order?.customerPhone) {
+      api.post('/api/orders/track', { id: order.id, phone: normalizePhone(order.customerPhone) })
+        .then(r => { if (r.order) { order = r.order; try { sessionStorage.setItem('mohor:last-order', JSON.stringify(order)); } catch { /* ignore */ } render(); } })
+        .catch(() => {});
+    }
   }
   render();
 }
@@ -116,7 +124,8 @@ async function load() {
 on(root, 'submit', '#verify', async (e, f) => {
   e.preventDefault();
   const d = new FormData(/** @type {HTMLFormElement} */ (f));
-  const oid = String(d.get('id') || '').trim(); const phone = String(d.get('phone') || '');
+  const oid = String(d.get('id') || '').trim().replace(/^#/, ''); const phone = String(d.get('phone') || '');
+  typed = { id: oid, phone };
   if (!oid || !isBdPhone(phone)) { mount(root, verifyForm(t('odBadPhone'))); return; }
   const restore = busy(f.querySelector('button[type=submit]'));
   try {

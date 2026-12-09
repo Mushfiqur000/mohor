@@ -1,12 +1,15 @@
 User-agent: *
 Allow: /
-Disallow: /admin
 Allow: /api/products
 Allow: /api/banners
 Allow: /api/settings
+Disallow: /admin
+Disallow: /login
 Disallow: /api/
 Disallow: /account
 Disallow: /checkout
 Disallow: /order-success
-
+Disallow: /orders
+Disallow: /cart
+Disallow: /wishlist
 Sitemap: https://mohorclothing.com/sitemap.xml

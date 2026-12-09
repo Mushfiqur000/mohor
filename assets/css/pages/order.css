@@ -42,3 +42,9 @@
 .success-cta { justify-content: center; }
 .success-help { text-align: center; display: grid; gap: var(--s3); justify-items: center; color: var(--muted); }
 @media (min-width: 900px) { .order-grid { grid-template-columns: 1fr 1fr; padding-bottom: var(--s8); } }
+
+/* v3: WhatsApp hand-off after a recorded WhatsApp order */
+.success-wa { display: grid; gap: var(--s3); grid-template-columns: auto 1fr; align-items: start; border-color: color-mix(in srgb, var(--wa) 45%, var(--line)); background: color-mix(in srgb, var(--wa) 7%, var(--card)); }
+.success-wa .btn { grid-column: 1 / -1; }
+.success-wa-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 50%; background: var(--wa); color: #fff; }
+.success-wa .h3 { margin-bottom: 4px; }

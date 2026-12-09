@@ -47,6 +47,12 @@ const PATHS = {
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
   location: '<path d="M12 21s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12Z"/><circle cx="12" cy="9" r="2.5"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3"/>',
+  arrowLeft: '<path d="M19 12H5M11 6l-6 6 6 6"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  tag: '<path d="M3 12V4h8l10 10-8 8L3 12Z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  star: '<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/>',
 };
 
 /** @param {keyof typeof PATHS} name */
@@ -57,6 +63,15 @@ export const icon = (name, size = 22, extra = '') => raw(
 // ---- Toasts ---------------------------------------------------------------
 
 let stack;
+const supportsPopover = typeof HTMLElement !== 'undefined' && 'popover' in HTMLElement.prototype;
+/** Keeps the toast stack above any open sheet: both live in the browser's top layer. */
+function raiseStack() {
+  if (!supportsPopover) return;
+  try {
+    if (stack.matches(':popover-open')) stack.hidePopover();
+    stack.showPopover();
+  } catch { /* not connected yet */ }
+}
 /** @param {string} message @param {{ type?: 'info'|'success'|'error', action?: { label: string, href?: string, onClick?: () => void }, duration?: number }} [opts] */
 export function toast(message, { type = 'info', action, duration = 3200 } = {}) {
   if (!stack) {
@@ -64,6 +79,7 @@ export function toast(message, { type = 'info', action, duration = 3200 } = {}) 
     stack.className = 'toast-stack';
     stack.setAttribute('role', 'status');
     stack.setAttribute('aria-live', 'polite');
+    if (supportsPopover) stack.setAttribute('popover', 'manual');
     document.body.append(stack);
   }
   const el = document.createElement('div');
@@ -71,8 +87,15 @@ export function toast(message, { type = 'info', action, duration = 3200 } = {}) 
   mount(el, html`<span class="toast-icon">${icon(type === 'error' ? 'info' : 'check', 18)}</span><span class="toast-text">${message}</span>${action ? html`<a class="toast-action" href="${action.href || '#'}">${action.label}</a>` : ''}`);
   if (action?.onClick) el.querySelector('.toast-action').addEventListener('click', e => { e.preventDefault(); action.onClick(); });
   stack.append(el);
+  raiseStack();
   requestAnimationFrame(() => el.classList.add('is-in'));
-  const dismiss = () => { el.classList.remove('is-in'); setTimeout(() => el.remove(), 250); };
+  const dismiss = () => {
+    el.classList.remove('is-in');
+    setTimeout(() => {
+      el.remove();
+      if (supportsPopover && !stack.children.length) { try { stack.hidePopover(); } catch { /* ignore */ } }
+    }, 250);
+  };
   setTimeout(dismiss, duration);
   el.addEventListener('click', e => { if (!e.target.closest('.toast-action')) dismiss(); });
 }
@@ -126,6 +149,7 @@ export function sheet({ id, title = '', side = 'right', className = '', body, fo
     open() {
       if (el.open) return;
       el.showModal();
+      if (stack?.children.length) raiseStack();
       document.documentElement.classList.add('has-sheet');
       requestAnimationFrame(() => el.classList.add('is-open'));
     },

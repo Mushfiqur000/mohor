@@ -1,65 +1,94 @@
-// Product catalog: loading (with a short session cache), pricing, stock and
-// colour helpers shared by every page. The server is the source of truth for
-// prices at checkout; these helpers only drive display.
+// Product catalog: loading, pricing, stock and colour helpers shared by every
+// page. The server is the source of truth for prices at checkout; these helpers
+// only drive display.
+// v3: the catalog is kept in localStorage (stale-while-revalidate). Pages render
+// immediately from the last copy and `onCatalogUpdate` fires if it changed.
 
 import { api } from './api.js';
 import { localized, t } from './i18n.js';
+import { loadSettings, saleState, cachedSettings } from './settings.js';
 
-const CACHE_KEY = 'mohor:catalog:v2';
-const CACHE_TTL = 2 * 60 * 1000;
+export { loadSettings } from './settings.js';
+
+const KEY = 'mohor:catalog:v3';
+const FRESH_MS = 60 * 1000;
+const MAX_AGE_MS = 3 * 24 * 60 * 60 * 1000;
+const listeners = new Set();
 let catalogPromise = null;
-let settingsPromise = null;
+let catalogText = '';
+let refreshing = null;
 
 /** @typedef {{ id: string, title: any, description?: any, category: string, price: number, originalPrice: number,
  *  images: string[], thumbnail?: string, sizes: string[], colors?: any, sizeQuantities?: Record<string, number>,
  *  variantStock?: Record<string, number>, quantity: number, displayOrder: number, featured?: boolean, createdAt?: string,
  *  details?: any, materials?: any, care?: any, sizeMeasurements?: any, measurementsGuide?: any }} Product */
 
+function readCache() {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return null;
+    const cached = JSON.parse(raw);
+    if (!cached || !Array.isArray(cached.products) || Date.now() - cached.time > MAX_AGE_MS) return null;
+    catalogText = JSON.stringify(cached.products);
+    return cached;
+  } catch { return null; }
+}
+
+function fetchCatalog(fresh) {
+  return api.get('/api/products', { cache: fresh ? 'no-store' : 'default' }).then(list => {
+    const products = Array.isArray(list) ? list : [];
+    const text = JSON.stringify(products);
+    const changed = text !== catalogText;
+    catalogText = text;
+    try { localStorage.setItem(KEY, JSON.stringify({ time: Date.now(), products })); } catch { /* quota */ }
+    try { sessionStorage.removeItem('mohor:catalog:v2'); } catch { /* ignore */ }
+    return { products, changed };
+  });
+}
+
+function revalidate() {
+  if (refreshing) return refreshing;
+  refreshing = fetchCatalog(false).then(({ products, changed }) => {
+    catalogPromise = Promise.resolve(products);
+    if (changed) listeners.forEach(fn => { try { fn(products); } catch (error) { console.error(error); } });
+  }).catch(() => {}).finally(() => { refreshing = null; });
+  return refreshing;
+}
+
 /** @returns {Promise<Product[]>} */
 export function loadProducts({ fresh = false } = {}) {
   if (catalogPromise && !fresh) return catalogPromise;
   if (!fresh) {
-    try {
-      const cached = JSON.parse(sessionStorage.getItem(CACHE_KEY) || 'null');
-      if (cached && Date.now() - cached.time < CACHE_TTL && Array.isArray(cached.products)) {
-        catalogPromise = Promise.resolve(cached.products);
-        return catalogPromise;
-      }
-    } catch { /* ignore */ }
+    const cached = readCache();
+    if (cached) {
+      catalogPromise = Promise.resolve(cached.products);
+      if (Date.now() - cached.time > FRESH_MS) revalidate();
+      return catalogPromise;
+    }
   }
-  catalogPromise = api.get('/api/products').then(products => {
-    const list = Array.isArray(products) ? products : [];
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify({ time: Date.now(), products: list })); } catch { /* quota */ }
-    return list;
+  catalogPromise = fetchCatalog(fresh).then(({ products, changed }) => {
+    if (fresh && changed) listeners.forEach(fn => { try { fn(products); } catch (error) { console.error(error); } });
+    return products;
   }).catch(error => { catalogPromise = null; throw error; });
   return catalogPromise;
 }
+
+/** Called with the new list whenever a background refresh finds changes. */
+export function onCatalogUpdate(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 
 export async function getProduct(id) {
   const list = await loadProducts().catch(() => []);
   return list.find(p => p.id === String(id)) || api.get(`/api/products?id=${encodeURIComponent(id)}`);
 }
 
-export function loadSettings({ fresh = false } = {}) {
-  if (fresh) settingsPromise = null;
-  settingsPromise ||= api.get(fresh ? `/api/settings?fresh=${Date.now()}` : '/api/settings').then(settings => {
-    const running = settings.saleActive && Number(settings.discountPercent) > 0 &&
-      (!settings.saleEndTime || Date.parse(settings.saleEndTime) > Date.now());
-    storeSale = { active: Boolean(running), percent: Number(settings.discountPercent) || 0 };
-    return settings;
-  }).catch(() => ({}));
-  return settingsPromise;
-}
-
 // ---- Pricing --------------------------------------------------------------
-
-let storeSale = { active: false, percent: 0 };
 
 /** @param {Product} p */
 export function pricing(p) {
+  const sale = saleState();
   let price = Number(p.price) || 0;
   let original = Number(p.originalPrice) > price ? Number(p.originalPrice) : 0;
-  if (!original && storeSale.active) { original = price; price = Math.round(price * (1 - storeSale.percent / 100)); }
+  if (!original && sale.active) { original = price; price = Math.round(price * (1 - sale.percent / 100)); }
   const percent = original ? Math.round((1 - price / original) * 100) : 0;
   return { price, original, percent, onSale: percent > 0, savings: original ? original - price : 0 };
 }
@@ -112,17 +141,21 @@ export const totalStock = p => {
 // ---- Display helpers ------------------------------------------------------
 
 export const titleOf = p => localized(p?.title) || 'Untitled';
-export const imageOf = (p, index = 0) => {
+/** Every image of a product, primary photo first, without duplicates. */
+export const imagesOf = p => {
   const images = Array.isArray(p?.images) ? p.images.filter(Boolean) : [];
-  const primary = p?.thumbnail || images[0] || '/assets/image-placeholder.svg';
-  if (index === 0) return primary;
-  return images.filter(src => src !== primary)[index - 1] || primary;
+  const primary = p?.thumbnail || images[0] || '';
+  return primary ? [primary, ...images.filter(src => src !== primary)] : [];
 };
+export const imageOf = (p, index = 0) => imagesOf(p)[index] || imagesOf(p)[0] || '/assets/image-placeholder.svg';
+
+const IMAGE_HOSTS = ['images.mohorclothing.com', 'images.mohor.me'];
+/** Resized, re-encoded (WebP/AVIF) copy served by the Worker's /cdn-image route. */
 export const cardImage = (source, width = 640) => {
   if (!source) return '/assets/image-placeholder.svg';
   try {
     const image = new URL(source);
-    if (!['images.mohorclothing.com', 'images.mohor.me'].includes(image.hostname.toLowerCase())) return source;
+    if (!IMAGE_HOSTS.includes(image.hostname.toLowerCase())) return source;
     const key = decodeURIComponent(image.pathname.replace(/^\/+/, ''));
     if (!key || key.split('/').includes('..')) return source;
     return `/cdn-image?${new URLSearchParams({ key, w: String(width) })}`;
@@ -131,10 +164,23 @@ export const cardImage = (source, width = 640) => {
   }
 };
 export const cardImageSrcset = (source, widths = [320, 640, 960]) => {
-  const small = cardImage(source, 320);
+  const small = cardImage(source, widths[0]);
   if (!small.startsWith('/cdn-image?')) return '';
   return widths.map(width => `${cardImage(source, width)} ${width}w`).join(', ');
 };
+/** Shared responsive image presets (kept identical to the Worker's server render). */
+export const IMG = {
+  card: { widths: [320, 640, 960], sizes: '(min-width: 1100px) 25vw, (min-width: 640px) 33vw, 50vw' },
+  pdp: { widths: [640, 960, 1280], sizes: '(min-width: 900px) 55vw, 100vw' },
+  thumb: { widths: [320], sizes: '80px' },
+};
+/** `src` + `srcset` + `sizes` for a preset. */
+export const imgAttrs = (source, preset = IMG.card) => {
+  const src = cardImage(source, preset.widths[0]);
+  const srcset = cardImageSrcset(source, preset.widths);
+  return { src, srcset, sizes: srcset ? preset.sizes : '' };
+};
+export const thumbImage = source => cardImage(source, 320);
 export const productUrl = p => `/product?id=${encodeURIComponent(p.id)}`;
 
 const BUILTIN_CATEGORIES = [
@@ -144,9 +190,9 @@ const BUILTIN_CATEGORIES = [
   { key: 'saree', order: 5, priority: 0, label: () => t('catSaree'), hint: () => t('catHintSaree') },
 ];
 export const CATEGORIES = [...BUILTIN_CATEGORIES];
-export async function loadCategories({ fresh = false } = {}) {
-  const settings = await loadSettings({ fresh });
-  const custom = Array.isArray(settings.categories) ? settings.categories
+
+function buildCategories(settings) {
+  const custom = Array.isArray(settings?.categories) ? settings.categories
     .filter(c => c && c.active !== false && typeof c.key === 'string' && typeof c.name?.en === 'string' && c.name.en.trim())
     .sort((a, b) => Number(a.displayOrder || 0) - Number(b.displayOrder || 0))
     .map(c => ({ key: c.key, order: Number(c.displayOrder) > 0 ? Number(c.displayOrder) : 999, priority: 1, imageUrl: c.imageUrl || '', label: () => localized(c.name) || c.key, hint: () => localized(c.hint) || '' })) : [];
@@ -159,9 +205,17 @@ export async function loadCategories({ fresh = false } = {}) {
     .sort((a, b) => a.order - b.order || a.priority - b.priority));
   return CATEGORIES;
 }
+// Categories from the last visit are available synchronously.
+buildCategories(cachedSettings());
+
+export async function loadCategories({ fresh = false } = {}) {
+  return buildCategories(await loadSettings({ fresh }));
+}
+/** Rebuilds CATEGORIES from settings that are already loaded (e.g. after an update). */
+export const refreshCategories = settings => buildCategories(settings || cachedSettings());
 export const categoryLabel = key => CATEGORIES.find(c => c.key === key)?.label() || (key ? key.replace(/-/g, ' ') : t('catOther'));
 
-/** Accent- and case-insensitive search across both languages. */
+/** Case-insensitive search across both languages. */
 export function matches(p, query) {
   const q = query.trim().toLowerCase();
   if (!q) return true;

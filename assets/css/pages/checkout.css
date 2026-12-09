@@ -21,3 +21,7 @@
   .checkout { grid-template-columns: minmax(0, 1fr) 400px; gap: var(--s7); padding-bottom: var(--s8); }
   .checkout-side { position: sticky; top: calc(var(--header-h) + var(--s4)); }
 }
+
+/* v3 */
+[data-free-hint] { margin-top: 6px; display: block; color: var(--success); }
+.checkout-items img { border-radius: 6px; object-fit: cover; background: var(--paper-2); }

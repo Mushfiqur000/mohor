@@ -4,6 +4,7 @@ import { api } from '/assets/js/core/api.js';
 import { money, number, dateTime } from '/assets/js/core/format.js';
 import { icon, toast, sheet, busy } from '/assets/js/core/ui.js';
 import { STATUSES, statusClass, fail, ask, csvDownload, waNumber, loadingView, errorView, freshView } from './shared.js';
+import { thumbImage } from '/assets/js/core/catalog.js';
 
 const PER_PAGE = 25;
 const state = { orders: [], q: '', status: '', from: '', to: '', page: 1, selected: new Set() };
@@ -139,7 +140,7 @@ export function openOrder(id, view, list = state.orders, onChange) {
       </div>
       <h3 class="panel-title">${t('admItems')}</h3>
       <ul class="adm-items">${o.items.map(i => html`<li>
-        <img src="${safeUrl(i.image, '/assets/image-placeholder.svg')}" alt="" width="56" height="70" loading="lazy">
+        <img src="${safeUrl(thumbImage(i.image), '/assets/image-placeholder.svg')}" alt="" width="56" height="70" loading="lazy">
         <div><strong>${i.title}</strong><div class="muted adm-small">${[i.size, i.color].filter(Boolean).join(' · ')} × ${number(i.qty)}</div></div>
         <strong>${money(i.lineTotal ?? i.price * i.qty)}</strong></li>`)}</ul>
       <dl class="adm-dl adm-totals">

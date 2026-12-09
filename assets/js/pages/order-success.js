@@ -6,6 +6,7 @@ import { t, extend, onLangChange, getLang } from '/assets/js/core/i18n.js';
 import { money, number } from '/assets/js/core/format.js';
 import { icon, toast, copyText } from '/assets/js/core/ui.js';
 import { api } from '/assets/js/core/api.js';
+import { thumbImage } from '/assets/js/core/catalog.js';
 
 extend({
   en: {
@@ -16,6 +17,7 @@ extend({
     osStep4: 'Something not right? Tell us within 24 hours of delivery for an exchange.',
     osView: 'View & track order', osShop: 'Continue shopping', osQuestions: 'Questions? We are here.', osCopyPhone: 'Copy number',
     osNoId: 'We could not find an order reference.', osWaMsg: 'Hello Mohor! I just placed order #{id}.',
+    osWaTitle: 'One last step: send it on WhatsApp', osWaText: 'Your order #{id} is saved. Tap below to send the details to us on WhatsApp so we can confirm faster.', osWaSend: 'Send order on WhatsApp',
   },
   bn: {
     osEyebrow: 'অর্ডার গ্রহণ করা হয়েছে', osTitle: 'আন্তরিক <em>ধন্যবাদ</em>।', osThanks: 'ধন্যবাদ, {name}।', osLede: 'আপনার অর্ডার পেয়েছি। রেফারেন্সের জন্য অর্ডার আইডি রেখে দিন।',
@@ -25,16 +27,28 @@ extend({
     osStep4: 'কিছু ঠিক না থাকলে ডেলিভারির ২৪ ঘণ্টার মধ্যে এক্সচেঞ্জের জন্য জানান।',
     osView: 'অর্ডার দেখুন ও ট্র্যাক করুন', osShop: 'কেনাকাটা চালিয়ে যান', osQuestions: 'প্রশ্ন আছে? আমরা আছি।', osCopyPhone: 'নম্বর কপি',
     osNoId: 'কোনো অর্ডার রেফারেন্স পাওয়া যায়নি।', osWaMsg: 'হ্যালো মোহর! আমি এইমাত্র অর্ডার #{id} করেছি।',
+    osWaTitle: 'শেষ ধাপ: হোয়াটসঅ্যাপে পাঠান', osWaText: 'আপনার অর্ডার #{id} সংরক্ষিত হয়েছে। দ্রুত কনফার্মের জন্য নিচে ট্যাপ করে বিস্তারিত হোয়াটসঅ্যাপে পাঠান।', osWaSend: 'হোয়াটসঅ্যাপে অর্ডার পাঠান',
   },
 });
 
-const user = await boot({ page: 'order-success' });
+const userReady = boot({ page: 'order-success' });
+const viaWhatsApp = new URLSearchParams(location.search).get('via') === 'whatsapp';
 const root = $('#success-root');
 const id = new URLSearchParams(location.search).get('id') || '';
 let order = null;
 try { const s = JSON.parse(sessionStorage.getItem('mohor:last-order') || 'null'); if (s?.id === id) order = s; } catch { /* ignore */ }
 
 const itemTitle = i => (getLang() === 'bn' && i.titleBn) || i.title || 'Item';
+/** Full order text for WhatsApp (English, for the shop). */
+function whatsappOrderText() {
+  if (!order) return t('osWaMsg', { id });
+  const lines = [`Hello Mohor Clothings! I placed order #${id}:`, '',
+    ...(order.items || []).map((i, n) => `${n + 1}. ${i.title}${i.size && i.size !== 'Standard' ? ` (Size: ${i.size})` : ''}${i.color ? ` (Colour: ${i.color})` : ''} | Qty: ${i.qty} - ৳${i.lineTotal}`),
+    '', `Subtotal: ৳${order.subtotal}`, ...(order.discount > 0 ? [`Savings: ৳${order.discount}`] : []),
+    `Delivery (${order.deliveryZone}): ৳${order.deliveryFee}`, `TOTAL: ৳${order.totalAmount} (Cash on delivery)`, '',
+    `Name: ${order.customerName}`, `Phone: ${order.customerPhone}`, `Address: ${order.deliveryAddress}`, ...(order.note ? [`Note: ${order.note}`] : [])];
+  return lines.join('\n');
+}
 const rawTitle = () => { const s = document.createElement('span'); s.innerHTML = t('osTitle'); return s.innerHTML; };
 
 function render() {
@@ -44,6 +58,11 @@ function render() {
   const wa = `https://wa.me/${CONTACT.whatsapp}?text=${encodeURIComponent(t('osWaMsg', { id }))}`;
   const first = order?.customerName?.split(' ')[0];
   mount(root, html`
+    ${viaWhatsApp ? html`<section class="panel success-wa">
+      <span class="success-wa-icon">${icon('whatsapp', 26)}</span>
+      <div><h2 class="h3">${t('osWaTitle')}</h2><p class="muted">${t('osWaText', { id })}</p></div>
+      <a class="btn btn-wa btn-lg btn-block" href="https://wa.me/${CONTACT.whatsapp}?text=${encodeURIComponent(whatsappOrderText())}" target="_blank" rel="noopener" data-contact>${icon('whatsapp', 20)} ${t('osWaSend')}</a>
+    </section>` : ''}
     <header class="success-head">
       <span class="success-seal">${icon('check', 30)}</span>
       <p class="eyebrow">${t('osEyebrow')}</p>
@@ -53,7 +72,7 @@ function render() {
         <button class="btn btn-sm" type="button" data-copy="${id}">${icon('copy', 16)} ${t('osCopy')}</button></div>
     </header>
     ${order ? html`<section class="panel"><h2 class="panel-title">${t('osSummary')}</h2>
-      <ul class="checkout-items">${(order.items || []).map(i => html`<li><img src="${safeUrl(i.image, '/assets/image-placeholder.svg')}" alt="" width="48" height="64" loading="lazy">
+      <ul class="checkout-items">${(order.items || []).map(i => html`<li><img src="${safeUrl(thumbImage(i.image), '/assets/image-placeholder.svg')}" alt="" width="48" height="64" loading="lazy">
         <div><span class="bag-title">${itemTitle(i)}</span><span class="bag-meta">${i.size && i.size !== 'Standard' ? i.size : ''}${i.color ? ` · ${i.color}` : ''} × ${number(i.qty)}</span></div>
         <span class="price-now">${money(i.lineTotal)}</span></li>`)}</ul>
       <dl class="cart-totals">
@@ -84,6 +103,6 @@ function render() {
 on(root, 'click', '[data-copy]', async (e, b) => { if (await copyText(b.dataset.copy)) toast(t('osCopied'), { type: 'success' }); });
 onLangChange(render);
 render();
-if (user && id) {
-  api.get(`/api/orders?id=${encodeURIComponent(id)}`).then(r => { order = r.order; render(); }).catch(() => {});
-}
+userReady.then(user => {
+  if (user && id) api.get(`/api/orders?id=${encodeURIComponent(id)}`).then(r => { order = r.order; render(); }).catch(() => {});
+}).catch(() => {});

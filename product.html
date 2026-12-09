@@ -3,42 +3,34 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<script src="/assets/js/head.js"></script>
 <title>Product — Mohor</title>
 <meta name="description" content="Handcrafted in Sylhet by Mohor Clothings. Cash on delivery, ৳70 inside Sylhet City, ৳140 elsewhere, exchange within 24 hours of delivery.">
-<link rel="canonical" href="/product">
+<link rel="canonical" href="https://mohorclothing.com/product">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Mohor Clothings">
 <meta property="og:title" content="Product — Mohor">
 <meta property="og:description" content="Handcrafted in Sylhet by Mohor Clothings. Cash on delivery, ৳70 inside Sylhet City, ৳140 elsewhere, exchange within 24 hours of delivery.">
-<meta property="og:url" content="/product">
-<meta property="og:image" content="/assets/og-image.jpg">
-<script>
-  (() => {
-    const id = new URLSearchParams(location.search).get('id');
-    if (!id) return;
-    const canonical = `${location.origin}/product?id=${encodeURIComponent(id)}`;
-    document.querySelector('link[rel="canonical"]')?.setAttribute('href', canonical);
-    document.querySelector('meta[property="og:url"]')?.setAttribute('content', canonical);
-  })();
-</script>
+<meta property="og:url" content="https://mohorclothing.com/product">
+<meta property="og:image" content="https://mohorclothing.com/assets/og-image.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="#FAF6F0">
 <link rel="icon" href="/assets/favicon-32.png">
 <link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="preload" href="/assets/fonts/worksans-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="preload" href="/assets/fonts/fraunces-latin.woff2" as="font" type="font/woff2" crossorigin><link rel="modulepreload" href="/assets/js/core/dom.js"><link rel="modulepreload" href="/assets/js/core/i18n.js"><link rel="modulepreload" href="/assets/js/core/format.js"><link rel="modulepreload" href="/assets/js/core/ui.js"><link rel="modulepreload" href="/assets/js/core/api.js"><link rel="modulepreload" href="/assets/js/core/store.js"><link rel="modulepreload" href="/assets/js/core/auth.js"><link rel="modulepreload" href="/assets/js/core/settings.js"><link rel="modulepreload" href="/assets/js/core/catalog.js"><link rel="modulepreload" href="/assets/js/core/cart.js"><link rel="modulepreload" href="/assets/js/core/wishlist.js"><link rel="modulepreload" href="/assets/js/core/analytics.js"><link rel="modulepreload" href="/assets/js/core/layout.js"><link rel="modulepreload" href="/assets/js/core/cards.js"><link rel="modulepreload" href="/assets/js/pages/product.js">
 <link rel="stylesheet" href="/assets/css/mohor.css">
 <link rel="stylesheet" href="/assets/css/pages/product.css">
-<meta property="og:type" content="product">
 </head>
 <body class="has-buybar">
 <div id="app-header"></div>
 <main id="main" tabindex="-1">
-  <div class="wrap" id="product-root" aria-busy="true">
+  <div class="wrap" id="product-root" aria-busy="true"><!--pdp-->
     <div class="pdp">
       <div class="pdp-gallery"><div class="skeleton pdp-skel-media"></div></div>
       <div class="pdp-info"><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line short"></div><div class="skeleton skeleton-line"></div></div>
     </div>
-  </div>
+  <!--/pdp--></div>
   <section class="section wrap" id="related" aria-labelledby="related-heading" hidden>
     <div class="section-head"><div><p class="eyebrow" data-i18n="relEyebrow">Recommended</p><h2 class="h2" id="related-heading" data-i18n="relHeading">Curated for you</h2></div>
       <div class="rail-nav"><button class="icon-btn" type="button" data-rail="-1" aria-label="Previous">&#8249;</button><button class="icon-btn" type="button" data-rail="1" aria-label="Next">&#8250;</button></div></div>
