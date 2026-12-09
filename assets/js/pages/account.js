@@ -115,9 +115,40 @@ function ordersBlock() {
     const n = (o.items || []).reduce((s, i) => s + (Number(i.qty ?? i.quantity) || 1), 0);
     return html`<li><a class="acc-order" href="/order?id=${encodeURIComponent(o.id)}">
       <span><b>#${o.id}</b><small class="muted">${date(o.createdAt)} · ${t('acItems', { n: number(n) })}</small></span>
-      <span class="acc-order-end"><span class="status status-${status.toLowerCase()}">${status}</span><b>${money(o.totalAmount)}</b></span>
+      <span class="acc-order-end"><span class="status status-${status.toLowerCase()}">${statusLabel(status)}</span><b>${money(o.totalAmount)}</b></span>
     </a></li>`;
   })}</ul><a class="link" href="/orders">${t('acAllOrders')} →</a>`;
+}
+
+const STATUS_KEYS = { pending: 'stPending', confirmed: 'stConfirmed', shipped: 'stShipped', completed: 'stCompleted', cancelled: 'stCancelled' };
+const statusLabel = status => t(STATUS_KEYS[String(status).toLowerCase()] || 'stPending');
+
+// ---- Panels that refresh on their own (v2 re-rendered the whole page, wiping
+// whatever the customer was typing into the profile form).
+const unreadCount = () => notes.list.filter(n => !n.is_read).length;
+const noticeMarkup = () => {
+  const unread = unreadCount();
+  return unread ? html`<button class="acc-notice" type="button" data-scroll-notifications>
+      ${icon('bell', 22)} <span><b>${t('acUnread', { n: number(unread) })}</b><small>${notes.list.find(n => !n.is_read)?.title || t('acNotes')}</small></span>
+      <span class="acc-notice-arrow">${t('acOpen')}</span>
+    </button>` : '';
+};
+const chipBadge = () => (unreadCount() ? html` <span class="badge badge-sale">${number(unreadCount())}</span>` : '');
+const notesHead = () => {
+  const unread = unreadCount();
+  return html`<div class="acc-panel-head"><h2 class="panel-title">${t('acNotes')}${unread ? html` <small class="muted">${t('acUnread', { n: number(unread) })}</small>` : ''}</h2>
+    ${unread ? html`<button class="btn btn-ghost btn-sm" type="button" data-mark-all>${t('acMarkAll')}</button>` : ''}</div>`;
+};
+function renderNotes() {
+  if (!$('#notes-body')) { render(); return; }
+  mount($('#notes-head'), notesHead());
+  mount($('#notes-body'), notesBlock());
+  mount($('#acc-notice'), noticeMarkup());
+  mount($('#notes-chip'), chipBadge());
+}
+function renderOrders() {
+  if (!$('#orders-body')) { render(); return; }
+  mount($('#orders-body'), ordersBlock());
 }
 
 function render() {
@@ -137,26 +168,22 @@ function render() {
         ${u.role === 'admin' ? html`<a class="btn btn-ink btn-sm acc-admin" href="/admin">${icon('shield', 16)} ${t('acAdmin')}</a>` : ''}
       </div>
     </header>
-    ${unread ? html`<button class="acc-notice" type="button" data-scroll-notifications>
-      ${icon('bell', 22)} <span><b>${t('acUnread', { n: number(unread) })}</b><small>${notes.list.find(n => !n.is_read)?.title || t('acNotes')}</small></span>
-      <span class="acc-notice-arrow">${t('acOpen')}</span>
-    </button>` : ''}
+    <div id="acc-notice">${noticeMarkup()}</div>
     <nav class="chip-row acc-nav" aria-label="${t('acEyebrow')}">
       <a class="chip" href="#profile">${t('acNavProfile')}</a>
-      <a class="chip" href="#notifications">${t('acNavNotes')}${unread ? html` <span class="badge badge-sale">${number(unread)}</span>` : ''}</a>
+      <a class="chip" href="#notifications">${t('acNavNotes')}<span id="notes-chip">${chipBadge()}</span></a>
       <a class="chip" href="#orders">${t('acNavOrders')}</a>
       <a class="chip" href="#preferences">${t('acNavPrefs')}</a>
       <a class="chip" href="#security">${t('acNavSecurity')}</a>
     </nav>
     <div class="acc-grid">
       <section class="panel" id="notifications">
-        <div class="acc-panel-head"><h2 class="panel-title">${t('acNotes')}${unread ? html` <small class="muted">${t('acUnread', { n: number(unread) })}</small>` : ''}</h2>
-          ${unread ? html`<button class="btn btn-ghost btn-sm" type="button" data-mark-all>${t('acMarkAll')}</button>` : ''}</div>
-        ${notesBlock()}
+        <div id="notes-head">${notesHead()}</div>
+        <div id="notes-body">${notesBlock()}</div>
       </section>
       <section class="panel" id="orders">
         <div class="acc-panel-head"><h2 class="panel-title">${t('acOrders')}</h2></div>
-        ${ordersBlock()}
+        <div id="orders-body">${ordersBlock()}</div>
       </section>
       <section class="panel acc-wide" id="profile">
         <h2 class="panel-title">${t('acProfile')}</h2><p class="field-hint acc-hint">${t('acProfileHint')}</p>
@@ -212,14 +239,14 @@ function render() {
 }
 
 async function loadNotes() {
-  notes.status = 'loading'; render();
+  notes.status = 'loading'; renderNotes();
   try { notes.list = (await api.get('/api/notifications')).notifications || []; notes.status = 'ready'; } catch { notes.status = 'error'; }
-  render();
+  renderNotes();
 }
 async function loadOrders() {
-  orders.status = 'loading'; render();
+  orders.status = 'loading'; renderOrders();
   try { orders.list = (await api.get('/api/orders')).orders || []; orders.status = 'ready'; } catch { orders.status = 'error'; }
-  render();
+  renderOrders();
 }
 const markRead = id => api.post('/api/notifications/mark-read', id ? { notificationId: id } : { markAll: true });
 
@@ -227,12 +254,12 @@ on(root, 'click', '[data-reload]', (e, b) => (b.dataset.reload === 'notes' ? loa
 on(root, 'click', '[data-scroll-notifications]', () => $('#notifications')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
 on(root, 'click', '[data-mark-all]', async (e, b) => {
   const restore = busy(b);
-  try { await markRead(); notes.list = notes.list.map(n => ({ ...n, is_read: true })); render(); }
+  try { await markRead(); notes.list = notes.list.map(n => ({ ...n, is_read: true })); renderNotes(); }
   catch (error) { restore(); toast(error.message || t('errorGeneric'), { type: 'error' }); }
 });
 on(root, 'click', '[data-note-read]', async (e, b) => {
   const id = b.dataset.noteRead;
-  notes.list = notes.list.map(n => (String(n.id) === id ? { ...n, is_read: true } : n)); render();
+  notes.list = notes.list.map(n => (String(n.id) === id ? { ...n, is_read: true } : n)); renderNotes();
   markRead(id).catch(() => {});
 });
 on(root, 'click', '[data-note-open]', (e, a) => {
@@ -247,7 +274,15 @@ on(root, 'submit', '#profile-form', async (e, form) => {
   if (!data.name) profileErrors.name = t('acErrName');
   if (data.phone && !isBdPhone(data.phone)) profileErrors.phone = t('acErrPhone');
   const zone = val(form, 'zone');
-  if (Object.keys(profileErrors).length) { user = { ...user, ...data }; render(); $('#profile [aria-invalid="true"]')?.focus(); return; }
+  if (Object.keys(profileErrors).length) {
+    for (const key of ['name', 'phone']) {
+      const input = form.elements.namedItem(key);
+      input?.setAttribute('aria-invalid', profileErrors[key] ? 'true' : 'false');
+      const slot = $(`#e-${key}`); if (slot) slot.textContent = profileErrors[key] || '';
+    }
+    $('#profile [aria-invalid="true"]')?.focus();
+    return;
+  }
   const restore = busy(form.querySelector('[type=submit]'));
   try {
     user = await updateProfile(data);
@@ -271,13 +306,19 @@ on(root, 'submit', '#pw-form', async (e, form) => {
   if (!current) pwErrors.current = t('acErrCurrent');
   if (next.length < 8) pwErrors.next = t('acErrShort');
   else if (next !== confirm) pwErrors.confirm = t('acErrMatch');
-  if (Object.keys(pwErrors).length) { render(); $('#security [aria-invalid="true"]')?.focus(); return; }
+  const showPwErrors = () => {
+    for (const key of ['current', 'next', 'confirm']) {
+      form.elements.namedItem(key)?.setAttribute('aria-invalid', pwErrors[key] ? 'true' : 'false');
+      const slot = $(`#e-${key}`); if (slot) slot.textContent = pwErrors[key] || '';
+    }
+  };
+  if (Object.keys(pwErrors).length) { showPwErrors(); $('#security [aria-invalid="true"]')?.focus(); return; }
   const restore = busy(form.querySelector('[type=submit]'));
   try { await changePassword(current, next); form.reset(); restore(); toast(t('acChanged'), { type: 'success' }); }
   catch (error) {
     restore();
     pwErrors = { current: error.message || t('errorGeneric') };
-    render(); $('#security [name=current]')?.focus();
+    showPwErrors(); $('#security [name=current]')?.focus();
   }
 });
 

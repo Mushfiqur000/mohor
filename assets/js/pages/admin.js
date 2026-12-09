@@ -5,24 +5,17 @@ import { t, onLangChange, getLang } from '/assets/js/core/i18n.js';
 import { login, logout } from '/assets/js/core/auth.js';
 import { icon, toast, sheet, busy } from '/assets/js/core/ui.js';
 import { leaveOk, dirty } from './admin/shared.js';
-import * as dashboard from './admin/dashboard.js';
-import * as orders from './admin/orders.js';
-import * as historyView from './admin/history.js';
-import * as products from './admin/products.js';
-import * as banners from './admin/banners.js';
-import * as settings from './admin/settings.js';
-import * as notify from './admin/notify.js';
-import * as customers from './admin/customers.js';
 
+// v3: each section loads on first visit (v2 downloaded all eight up front).
 const SECTIONS = [
-  { key: 'dashboard', label: 'admDashboard', icon: 'grid', mod: dashboard, primary: true },
-  { key: 'orders', label: 'admOrders', icon: 'package', mod: orders, primary: true },
-  { key: 'products', label: 'admProducts', icon: 'bag', mod: products, primary: true },
-  { key: 'history', label: 'admHistory', icon: 'rows', mod: historyView },
-  { key: 'customers', label: 'admCustomers', icon: 'user', mod: customers },
-  { key: 'banners', label: 'admBanners', icon: 'sparkle', mod: banners },
-  { key: 'notifications', label: 'admNotify', icon: 'bell', mod: notify },
-  { key: 'settings', label: 'admSettings', icon: 'filter', mod: settings },
+  { key: 'dashboard', label: 'admDashboard', icon: 'grid', load: () => import('./admin/dashboard.js'), primary: true },
+  { key: 'orders', label: 'admOrders', icon: 'package', load: () => import('./admin/orders.js'), primary: true },
+  { key: 'products', label: 'admProducts', icon: 'bag', load: () => import('./admin/products.js'), primary: true },
+  { key: 'history', label: 'admHistory', icon: 'rows', load: () => import('./admin/history.js') },
+  { key: 'customers', label: 'admCustomers', icon: 'user', load: () => import('./admin/customers.js') },
+  { key: 'banners', label: 'admBanners', icon: 'sparkle', load: () => import('./admin/banners.js') },
+  { key: 'notifications', label: 'admNotify', icon: 'bell', load: () => import('./admin/notify.js') },
+  { key: 'settings', label: 'admSettings', icon: 'filter', load: () => import('./admin/settings.js') },
 ];
 const root = document.getElementById('main');
 let current = '';
@@ -108,7 +101,16 @@ async function show(key, force = false) {
   const view = $('#adm-view');
   if (!view) return;
   view.scrollTop = 0; scrollTo(0, 0);
-  await section.mod.render(view, { user });
+  let mod;
+  try { mod = await section.load(); } catch {
+    mount(view, html`<div class="empty"><p class="empty-text">${t('admLoadError')}</p><button class="btn" type="button" data-refresh>${t('admRetry')}</button></div>`);
+    return;
+  }
+  if (current !== key) return; // the admin moved on while it loaded
+  await mod.render(view, { user });
+  // Warm the other sections once the first one is on screen.
+  const warm = () => SECTIONS.forEach(s => s.load().catch(() => {}));
+  'requestIdleCallback' in window ? requestIdleCallback(warm, { timeout: 4000 }) : setTimeout(warm, 2000);
 }
 
 function moreSheet() {

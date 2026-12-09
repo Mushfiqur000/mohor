@@ -6,7 +6,8 @@
 import { boot, CONTACT } from '/assets/js/core/layout.js';
 import { html, mount, $, $$, on, safeUrl, prefersReducedMotion } from '/assets/js/core/dom.js';
 import { t, extend, onLangChange, localized } from '/assets/js/core/i18n.js';
-import { getProduct, loadProducts, pricing, colorsOf, stockFor, inStock, titleOf, categoryLabel, productUrl } from '/assets/js/core/catalog.js';
+import { getProduct, loadProducts, onCatalogUpdate, pricing, colorsOf, stockFor, inStock, titleOf, categoryLabel, productUrl, imgAttrs, thumbImage, cardImage, IMG } from '/assets/js/core/catalog.js';
+import { deliveryFees } from '/assets/js/core/settings.js';
 import { productCard, bindCards } from '/assets/js/core/cards.js';
 import * as bag from '/assets/js/core/cart.js';
 import * as wish from '/assets/js/core/wishlist.js';
@@ -19,8 +20,8 @@ extend({
     pdpSave: 'Save to wishlist', pdpSaved: 'Saved', pdpShare: 'Share', pdpCopied: 'Link copied',
     pdpSizeGuide: 'Size guide', pdpMeasure: 'Measurements', pdpNoGuide: 'Message us your bust and length and we will suggest a size.',
     pdpDescription: 'Description', pdpDetails: 'The details', pdpMaterials: 'Materials', pdpCare: 'Care',
-    pdpDelivery: 'Delivery & exchange', pdpDeliveryIn: 'Inside Sylhet City — ৳70, 1–3 business days',
-    pdpDeliveryOut: 'Rest of Bangladesh — ৳140, 3–5 business days', pdpCod: 'Cash on delivery — pay when it arrives',
+    pdpDelivery: 'Delivery & exchange', pdpDeliveryIn: 'Inside Sylhet City — {inside}, 1–3 business days',
+    pdpDeliveryOut: 'Rest of Bangladesh — {outside}, 3–5 business days', pdpCod: 'Cash on delivery — pay when it arrives',
     pdpExchange: 'Exchange within 24 hours of delivery (unworn, tags on)', pdpPolicy: 'Full delivery & returns policy',
     pdpWhatsapp: 'Order on WhatsApp', pdpInStock: 'In stock', pdpOut: 'Out of stock', pdpOutSel: 'This combination is sold out',
     pdpSavePct: 'Save {n}%', pdpZoom: 'Tap to zoom', pdpImage: 'Image {n} of {m}', pdpNotFound: 'We could not find that piece',
@@ -32,8 +33,8 @@ extend({
     pdpSave: 'উইশলিস্টে রাখুন', pdpSaved: 'সংরক্ষিত', pdpShare: 'শেয়ার', pdpCopied: 'লিংক কপি হয়েছে',
     pdpSizeGuide: 'সাইজ গাইড', pdpMeasure: 'মাপ', pdpNoGuide: 'আপনার বুক ও লম্বার মাপ পাঠান, আমরা সাইজ বলে দেব।',
     pdpDescription: 'বিবরণ', pdpDetails: 'বিস্তারিত', pdpMaterials: 'কাপড়', pdpCare: 'যত্ন',
-    pdpDelivery: 'ডেলিভারি ও এক্সচেঞ্জ', pdpDeliveryIn: 'সিলেট সিটির ভেতরে — ৳৭০, ১–৩ কার্যদিবস',
-    pdpDeliveryOut: 'বাংলাদেশের অন্য জায়গায় — ৳১৪০, ৩–৫ কার্যদিবস', pdpCod: 'ক্যাশ অন ডেলিভারি — হাতে পেয়ে টাকা দিন',
+    pdpDelivery: 'ডেলিভারি ও এক্সচেঞ্জ', pdpDeliveryIn: 'সিলেট সিটির ভেতরে — {inside}, ১–৩ কার্যদিবস',
+    pdpDeliveryOut: 'বাংলাদেশের অন্য জায়গায় — {outside}, ৩–৫ কার্যদিবস', pdpCod: 'ক্যাশ অন ডেলিভারি — হাতে পেয়ে টাকা দিন',
     pdpExchange: 'ডেলিভারির ২৪ ঘণ্টার মধ্যে এক্সচেঞ্জ (অব্যবহৃত, ট্যাগসহ)', pdpPolicy: 'পুরো ডেলিভারি ও রিটার্ন নীতি',
     pdpWhatsapp: 'হোয়াটসঅ্যাপে অর্ডার', pdpInStock: 'স্টকে আছে', pdpOut: 'স্টক শেষ', pdpOutSel: 'এই রং/সাইজ স্টকে নেই',
     pdpSavePct: '{n}% সাশ্রয়', pdpZoom: 'বড় করে দেখুন', pdpImage: '{m}টির মধ্যে {n} নং ছবি', pdpNotFound: 'পণ্যটি খুঁজে পাওয়া যায়নি',
@@ -43,7 +44,7 @@ extend({
   },
 });
 
-await boot({ page: 'product' });
+boot({ page: 'product' });
 
 const root = $('#product-root');
 const id = new URLSearchParams(location.search).get('id') || '';
@@ -91,12 +92,12 @@ function galleryMarkup() {
   return html`
     <div class="pdp-gallery">
       <div class="pdp-track" id="pdp-track" tabindex="0" aria-roledescription="carousel" aria-label="${title}">
-        ${list.map((src, i) => html`<button type="button" class="pdp-slide" data-zoom="${i}" aria-label="${t('pdpZoom')} — ${t('pdpImage', { n: i + 1, m: list.length })}">
-          <img src="${src}" alt="${title} — ${t('pdpImage', { n: i + 1, m: list.length })}" width="800" height="1000" loading="${i ? 'lazy' : 'eager'}" fetchpriority="${i ? 'auto' : 'high'}" decoding="async"></button>`)}
+        ${list.map((src, i) => { const a = imgAttrs(src, IMG.pdp); return html`<button type="button" class="pdp-slide" data-zoom="${i}" aria-label="${t('pdpZoom')} — ${t('pdpImage', { n: i + 1, m: list.length })}">
+          <img src="${safeUrl(a.src, PLACEHOLDER)}"${a.srcset ? html` srcset="${a.srcset}" sizes="${a.sizes}"` : ''} alt="${title} — ${t('pdpImage', { n: i + 1, m: list.length })}" width="800" height="1000" loading="${i ? 'lazy' : 'eager'}" fetchpriority="${i ? 'auto' : 'high'}" decoding="async"></button>`; })}
       </div>
       ${list.length > 1 ? html`
         <div class="pdp-dots" aria-hidden="true">${list.map((_, i) => html`<i class="${i === sel.image ? 'is-on' : ''}"></i>`)}</div>
-        <div class="pdp-thumbs" role="group">${list.map((src, i) => html`<button type="button" class="pdp-thumb${i === sel.image ? ' is-on' : ''}" data-thumb="${i}" aria-label="${t('pdpImage', { n: i + 1, m: list.length })}" aria-current="${i === sel.image}"><img src="${src}" alt="" width="80" height="100" loading="lazy" decoding="async"></button>`)}</div>
+        <div class="pdp-thumbs" role="group">${list.map((src, i) => html`<button type="button" class="pdp-thumb${i === sel.image ? ' is-on' : ''}" data-thumb="${i}" aria-label="${t('pdpImage', { n: i + 1, m: list.length })}" aria-current="${i === sel.image}"><img src="${safeUrl(thumbImage(src), PLACEHOLDER)}" alt="" width="80" height="100" loading="lazy" decoding="async"></button>`)}</div>
         <button class="icon-btn pdp-arrow is-prev" type="button" data-step="-1" aria-label="${t('pdpPrev')}">${icon('chevronLeft')}</button>
         <button class="icon-btn pdp-arrow is-next" type="button" data-step="1" aria-label="${t('pdpNext')}">${icon('chevronRight')}</button>` : ''}
       ${(() => { const { percent } = pricing(product); return !inStock(product) ? html`<span class="badge badge-ink pdp-badge">${t('soldOut')}</span>` : percent ? html`<span class="badge badge-sale pdp-badge">−${percent}%</span>` : ''; })()}
@@ -141,6 +142,8 @@ function ctaMarkup(compact = false) {
 
 function infoMarkup() {
   const { price, original, percent, savings } = pricing(product);
+  const delivery = deliveryFees();
+  const fees = { inside: money(delivery.inside), outside: money(delivery.outside) };
   const desc = plain(localized(product.description));
   const sections = [['pdpDetails', listOf(product.details)], ['pdpMaterials', listOf(product.materials)], ['pdpCare', listOf(product.care)]];
   const saved = wish.has(product.id);
@@ -164,7 +167,7 @@ function infoMarkup() {
         ${sections.filter(([, items]) => items.length).map(([key, items]) => html`<details><summary>${t(key)} ${icon('chevronDown', 18)}</summary><ul class="pdp-list">${items.map(i => html`<li>${i}</li>`)}</ul></details>`)}
         <details><summary>${t('pdpDelivery')} ${icon('chevronDown', 18)}</summary>
           <ul class="pdp-list pdp-delivery">
-            <li>${icon('truck', 18)} ${t('pdpDeliveryIn')}</li><li>${icon('location', 18)} ${t('pdpDeliveryOut')}</li>
+            <li>${icon('truck', 18)} ${t('pdpDeliveryIn', fees)}</li><li>${icon('location', 18)} ${t('pdpDeliveryOut', fees)}</li>
             <li>${icon('shield', 18)} ${t('pdpCod')}</li><li>${icon('refresh', 18)} ${t('pdpExchange')}</li>
           </ul><p><a class="link" href="/policy">${t('pdpPolicy')}</a></p></details>
       </div>
@@ -254,7 +257,7 @@ function openZoom(start) {
   const z = sheet({ id: 'zoom-sheet', side: 'bottom', className: 'zoom-sheet', label: titleOf(product), body: '' });
   const draw = () => {
     z.setBody(html`<div class="zoom-stage${scale > 1 ? ' is-zoomed' : ''}" id="zoom-stage">
-        <img src="${list[i]}" alt="${titleOf(product)} — ${t('pdpImage', { n: i + 1, m: list.length })}" id="zoom-img"></div>
+        <img src="${safeUrl(cardImage(list[i], 1920), PLACEHOLDER)}" alt="${titleOf(product)} — ${t('pdpImage', { n: i + 1, m: list.length })}" id="zoom-img"></div>
       <div class="zoom-bar">
         <button class="icon-btn" type="button" data-close aria-label="${t('close')}">${icon('close')}</button>
         ${list.length > 1 ? html`<button class="icon-btn" type="button" data-zstep="-1" aria-label="${t('pdpPrev')}">${icon('chevronLeft')}</button>
@@ -317,7 +320,7 @@ function validate() {
 
 async function addToBag() {
   if (!validate()) return false;
-  const result = await bag.add({ id: product.id, size: sel.size, color: sel.color, qty: sel.qty });
+  const result = await bag.add({ id: product.id, size: sel.size, color: sel.color, qty: sel.qty, product });
   if (!result.ok) {
     toast(result.reason === 'stock' ? t('pdpMaxQty', { n: number(result.available || 0) }) : t('errorGeneric'), { type: 'error' });
     return false;
@@ -461,6 +464,18 @@ async function start() {
 
 bindPage();
 await start();
+
+// A background catalog refresh can change price or stock while the page is open.
+onCatalogUpdate(list => {
+  if (!product) return;
+  const next = list.find(p => p.id === product.id);
+  if (!next || JSON.stringify(next) === JSON.stringify(product)) return;
+  product = next;
+  if (sel.size && !stockFor(product, sel.size, sel.color)) sel.size = '';
+  const priceEl = $('.pdp-price', root);
+  if (priceEl) { const { price, original, percent } = pricing(product); mount(priceEl, html`<span class="price-now">${money(price)}</span>${original ? html` <s class="price-was">${money(original)}</s> <span class="badge badge-sale">${t('pdpSavePct', { n: percent })}</span>` : ''}`); }
+  refresh();
+});
 
 onLangChange(() => {
   if (!product) return;

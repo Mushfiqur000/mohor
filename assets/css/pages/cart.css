@@ -30,3 +30,7 @@
   .cart-summary { position: sticky; top: calc(var(--header-h) + var(--s4)); }
   .sticky-bar { display: none; }
 }
+
+/* v3 */
+.cart-summary .ship-progress { margin: 0; }
+.cart-line img { border-radius: var(--radius-sm); }

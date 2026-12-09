@@ -5,7 +5,9 @@ import { boot, CONTACT } from '/assets/js/core/layout.js';
 import { html, mount, $, safeUrl, prefersReducedMotion } from '/assets/js/core/dom.js';
 import { t, extend, onLangChange, localized } from '/assets/js/core/i18n.js';
 import { api } from '/assets/js/core/api.js';
-import { loadProducts, loadSettings, pricing, inStock, imageOf, cardImage, cardImageSrcset, CATEGORIES } from '/assets/js/core/catalog.js';
+import { loadProducts, onCatalogUpdate, pricing, inStock, imageOf, cardImage, cardImageSrcset, CATEGORIES } from '/assets/js/core/catalog.js';
+import { cachedSettings, loadSettings, onSettingsUpdate, deliveryFees } from '/assets/js/core/settings.js';
+import { money } from '/assets/js/core/format.js';
 import { renderGrid, bindCards, productCard } from '/assets/js/core/cards.js';
 import { icon, skeletonCards, emptyState } from '/assets/js/core/ui.js';
 
@@ -14,7 +16,7 @@ extend({
     homeEyebrow: 'Est. in Sylhet', homeTitleA: 'Hand-finished in Sylhet,', homeTitleB: 'made with pride.',
     homeLede: 'Handmade in Sylhet, in small batches — delivered anywhere in Bangladesh.',
     homeShopCta: 'Shop the collection', homeStoryCta: 'Our story', shopNow: 'Shop now', bannerN: 'Show banner {n}',
-    trustDelivery: 'Delivery across Bangladesh', trustDeliveryText: '৳70 inside Sylhet City, ৳140 outside',
+    trustDelivery: 'Delivery across Bangladesh', trustDeliveryText: '{inside} inside Sylhet City, {outside} outside',
     trustCod: 'Cash on delivery', trustCodText: 'Pay when the parcel reaches you',
     trustExchange: 'Exchange within 24 hours', trustExchangeText: 'Of delivery — unworn pieces with tags',
     trustBatch: 'Made in small batches', trustBatchText: 'Hand-finished embroidery throughout',
@@ -35,7 +37,7 @@ extend({
     homeEyebrow: 'সিলেটে প্রতিষ্ঠিত', homeTitleA: 'সিলেটে হাতে তৈরি,', homeTitleB: 'গর্বের সঙ্গে পরুন।',
     homeLede: 'সিলেটে হাতে তৈরি, অল্প অল্প করে — বাংলাদেশের যেকোনো জায়গায় ডেলিভারি।',
     homeShopCta: 'কালেকশন দেখুন', homeStoryCta: 'আমাদের গল্প', shopNow: 'এখনই কিনুন', bannerN: 'ব্যানার {n} দেখুন',
-    trustDelivery: 'সারা বাংলাদেশে ডেলিভারি', trustDeliveryText: 'সিলেট সিটিতে ৳৭০, বাইরে ৳১৪০',
+    trustDelivery: 'সারা বাংলাদেশে ডেলিভারি', trustDeliveryText: 'সিলেট সিটিতে {inside}, বাইরে {outside}',
     trustCod: 'ক্যাশ অন ডেলিভারি', trustCodText: 'পার্সেল হাতে পেয়ে টাকা দিন',
     trustExchange: '২৪ ঘণ্টার মধ্যে এক্সচেঞ্জ', trustExchangeText: 'ডেলিভারির পর — ট্যাগসহ অব্যবহৃত পণ্য',
     trustBatch: 'অল্প পরিমাণে তৈরি', trustBatchText: 'পুরোটাই হাতে ফিনিশ করা এমব্রয়ডারি',
@@ -54,10 +56,11 @@ extend({
   },
 });
 
-await boot({ page: 'home' });
+// The chrome draws at once; nothing on this page needs to wait for sign-in.
+boot({ page: 'home' });
 
 let products = [];
-let settings = {};
+let settings = cachedSettings();
 let banners = [];
 let bannerIndex = 0;
 let bannerTimer = 0;
@@ -86,7 +89,7 @@ function renderHero() {
   img.alt = localized(b.title) || 'Mohor Clothings collection';
   img.style.objectPosition = /^\d{1,3}% \d{1,3}%$/.test(b.objectPosition || '') ? b.objectPosition : '50% 50%';
   const label = localized(b.buttonText) || t('shopNow');
-  const href = !b.link || label.trim().toLowerCase() === 'shop now' ? '/shop' : safeUrl(b.link, '/shop');
+  const href = safeUrl(b.link, '/shop') || '/shop';
   copy.hidden = !(b.title || b.subtitle);
   mount(copy, html`
     ${b.title ? html`<p class="hero-title">${localized(b.title)}</p>` : ''}
@@ -130,12 +133,14 @@ async function loadBanners() {
 // ---- Static sections -----------------------------------------------------------
 
 function renderIntro() {
+  const { inside, outside } = deliveryFees();
+  const fees = { inside: money(inside), outside: money(outside) };
   mount($('#home-title'), html`${t('homeTitleA')} <em>${t('homeTitleB')}</em>`);
   mount($('#story-heading'), html`${t('storyA')} <em>${t('brand')}</em>`);
   mount($('#trust'), [
     ['truck', 'trustDelivery', 'trustDeliveryText'], ['shield', 'trustCod', 'trustCodText'],
     ['refresh', 'trustExchange', 'trustExchangeText'], ['sparkle', 'trustBatch', 'trustBatchText'],
-  ].map(([i, a, b]) => html`<div class="trust-item">${icon(i, 22)}<p><b>${t(a)}</b><span>${t(b)}</span></p></div>`));
+  ].map(([i, a, b]) => html`<div class="trust-item"><span class="trust-icon">${icon(i, 22)}</span><p><b>${t(a)}</b><span>${t(b, fees)}</span></p></div>`));
   mount($('#promise'), [['sparkle', 'promise1'], ['package', 'promise2'], ['location', 'promise3']]
     .map(([i, k]) => html`<div class="promise-item">${icon(i, 26)}<h3 class="h3">${t(k)}</h3><p>${t(k + 'Text')}</p></div>`));
   mount($('#help-cta'), html`
@@ -211,6 +216,7 @@ function errorState(retry) {
 
 async function loadCatalog(fresh = false) {
   const hasServerRenderedProducts = Boolean($('#featured-grid')?.querySelector('.card'));
+  // Cached catalog renders synchronously-fast; the server copy stays until then.
   if (!hasServerRenderedProducts) {
     mount($('#featured-grid'), skeletonCards(4));
     mount($('#new-grid'), skeletonCards(4));
@@ -239,12 +245,13 @@ renderIntro();
 renderCategories();
 reveal();
 
-const deferNonCriticalHomeWork = () => {
-  loadBanners();
-  loadSettings().then(s => { settings = s || {}; renderSale(); });
-  loadCatalog();
-};
-if ('requestIdleCallback' in window) requestIdleCallback(deferNonCriticalHomeWork, { timeout: 3500 });
-else setTimeout(deferNonCriticalHomeWork, 1200);
+// v2 waited for an idle callback (up to 3.5 s) before loading products. Now the
+// catalog (usually from the local cache) and banners load straight away.
+renderSale();
+loadCatalog();
+loadBanners();
+loadSettings().then(s => { settings = s || {}; renderSale(); renderIntro(); }).catch(() => {});
+onSettingsUpdate(s => { settings = s || {}; renderSale(); renderIntro(); if (products.length) { renderProducts(); renderCategories(); } });
+onCatalogUpdate(list => { products = list; renderProducts(); renderCategories(); });
 
 onLangChange(() => { renderIntro(); renderHero(); renderCategories(); renderSale(); if (products.length) renderProducts(); });

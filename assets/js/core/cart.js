@@ -5,7 +5,7 @@
 import { api } from './api.js';
 import { createStore } from './store.js';
 import { session } from './auth.js';
-import { loadProducts, pricing, stockFor } from './catalog.js';
+import { loadProducts, getProduct, pricing, stockFor } from './catalog.js';
 
 /** @typedef {{ id: string, size: string, color: string, qty: number }} CartLine */
 
@@ -28,9 +28,11 @@ const same = (a, b) => a.id === b.id && a.size === b.size && a.color === b.color
 export const count = () => cart.get().reduce((s, i) => s + i.qty, 0);
 
 /** @returns {Promise<{ ok: boolean, reason?: 'stock'|'missing', available?: number }>} */
-export async function add({ id, size = 'Standard', color = '', qty = 1 }) {
+export async function add({ id, size = 'Standard', color = '', qty = 1, product: known = null }) {
   const products = await loadProducts().catch(() => []);
-  const product = products.find(p => p.id === String(id));
+  // A product newer than the cached catalog is still addable (v2 said "something went wrong").
+  let product = products.find(p => p.id === String(id)) || (known && String(known.id) === String(id) ? known : null);
+  if (!product) product = await getProduct(id).catch(() => null);
   if (!product) return { ok: false, reason: 'missing' };
   const line = { id: String(id), size: String(size), color: String(color), qty };
   const existing = cart.get().find(i => same(i, line));
@@ -58,7 +60,9 @@ export const clear = () => cart.set([]);
  * @returns {Promise<{ lines: Array<CartLine & { product: any, price: number, original: number, available: number, lineTotal: number }>, subtotal: number, savings: number, missing: CartLine[] }>}
  */
 export async function hydrate() {
-  const products = await loadProducts().catch(() => []);
+  let products = await loadProducts().catch(() => []);
+  // The cached catalog may predate a product in the bag: refresh once before calling it missing.
+  if (cart.get().some(line => !products.some(p => p.id === line.id))) products = await loadProducts({ fresh: true }).catch(() => products);
   const lines = [];
   const missing = [];
   for (const line of cart.get()) {

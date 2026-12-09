@@ -1,18 +1,19 @@
 // Cart page: live-priced lines, stepper, undoable remove, move to wishlist,
 // stock warnings, savings, delivery estimate and a sticky mobile checkout bar.
-import { boot } from '/assets/js/core/layout.js';
+import { boot, shipProgress } from '/assets/js/core/layout.js';
 import { html, mount, on, safeUrl, $ } from '/assets/js/core/dom.js';
 import { t, extend, onLangChange } from '/assets/js/core/i18n.js';
 import { money, number } from '/assets/js/core/format.js';
 import { icon, toast, emptyState } from '/assets/js/core/ui.js';
 import * as bag from '/assets/js/core/cart.js';
 import { wishlist } from '/assets/js/core/wishlist.js';
-import { titleOf, imageOf, productUrl, colorsOf } from '/assets/js/core/catalog.js';
+import { titleOf, imageOf, thumbImage, productUrl, colorsOf } from '/assets/js/core/catalog.js';
+import { deliveryFees, loadSettings, onSettingsUpdate } from '/assets/js/core/settings.js';
 import { track } from '/assets/js/core/analytics.js';
 
 extend({
   en: {
-    cpItems: '{n} pieces', cpSummary: 'Order summary', cpDelivery: 'Delivery', cpDeliveryEst: '৳70 inside Sylhet City · ৳140 outside',
+    cpItems: '{n} pieces', cpSummary: 'Order summary', cpDelivery: 'Delivery', cpDeliveryEst: '{inside} inside Sylhet City · {outside} outside', cpFreeDelivery: 'Free delivery on this order',
     cpDeliveryTime: 'Arrives in 1–3 business days in Sylhet City, 3–5 business days elsewhere.', cpEstTotal: 'Estimated total',
     cpSaveLater: 'Move to wishlist', cpMoved: 'Moved to your wishlist', cpUndo: 'Undo',
     cpMissing: '{n} piece(s) in your bag are no longer available and were set aside.', cpClearMissing: 'Remove them',
@@ -22,7 +23,7 @@ extend({
     cpLoadError: 'We could not load your bag.',
   },
   bn: {
-    cpItems: '{n}টি পণ্য', cpSummary: 'অর্ডার সারাংশ', cpDelivery: 'ডেলিভারি', cpDeliveryEst: 'সিলেট সিটির ভেতরে ৳৭০ · বাইরে ৳১৪০',
+    cpItems: '{n}টি পণ্য', cpSummary: 'অর্ডার সারাংশ', cpDelivery: 'ডেলিভারি', cpDeliveryEst: 'সিলেট সিটির ভেতরে {inside} · বাইরে {outside}', cpFreeDelivery: 'এই অর্ডারে ডেলিভারি ফ্রি',
     cpDeliveryTime: 'সিলেট সিটিতে ১–৩ কার্যদিবসে, অন্যত্র ৩–৫ কার্যদিবসে পৌঁছাবে।', cpEstTotal: 'আনুমানিক মোট',
     cpSaveLater: 'উইশলিস্টে সরান', cpMoved: 'উইশলিস্টে সরানো হয়েছে', cpUndo: 'ফিরিয়ে আনুন',
     cpMissing: 'আপনার ব্যাগের {n}টি পণ্য আর পাওয়া যাচ্ছে না, তাই আলাদা রাখা হয়েছে।', cpClearMissing: 'সেগুলো সরান',
@@ -33,23 +34,35 @@ extend({
   },
 });
 
-await boot({ page: 'cart' });
+boot({ page: 'cart' });
 const root = $('#cart-root');
 const bar = $('#cart-bar');
 /** @type {Awaited<ReturnType<typeof bag.hydrate>> | null} */
 let state = null;
+let renderSeq = 0;
+const cappedNotified = new Set();
 
 const keyOf = l => JSON.stringify({ id: l.id, size: l.size, color: l.color });
 const colorLabel = l => colorsOf(l.product).find(c => c.key === l.color)?.label || l.color;
 
 async function render() {
-  try { state = await bag.hydrate(); } catch {
+  const mine = ++renderSeq;
+  let next;
+  try { next = await bag.hydrate(); } catch {
+    if (mine !== renderSeq) return;
     mount(root, html`<div class="empty"><p class="empty-text">${t('cpLoadError')}</p><button class="btn" type="button" data-retry>${t('retry')}</button></div>`);
     bar.hidden = true; return;
   }
+  if (mine !== renderSeq) return; // a newer render is on its way
+  state = next;
   // Auto-cap quantities that exceed stock (but keep sold-out lines visible).
   for (const l of state.lines) {
-    if (l.available > 0 && l.qty > l.available) { l.capped = true; toast(t("cpOver", { n: number(l.available) }), { type: "error" }); bag.setQty(l, l.available); }
+    if (l.available > 0 && l.qty > l.available) {
+      l.capped = true;
+      const key = keyOf(l);
+      if (!cappedNotified.has(key)) { cappedNotified.add(key); toast(t('cpOver', { n: number(l.available) }), { type: 'error' }); }
+      bag.setQty(l, l.available);
+    }
   }
   const { lines, subtotal, savings, missing } = state;
   if (!lines.length && !missing.length) {
@@ -57,6 +70,8 @@ async function render() {
     bar.hidden = true; return;
   }
   const blocked = lines.some(l => l.available < 1) || !lines.length;
+  const fees = deliveryFees();
+  const freeShip = fees.freeOver > 0 && subtotal >= fees.freeOver;
   const items = lines.reduce((s, l) => s + Math.min(l.qty, l.available || l.qty), 0);
   mount(root, html`
     <section class="cart-lines" aria-label="${t('cartTitle')}">
@@ -65,7 +80,7 @@ async function render() {
         <button class="linklike" type="button" data-clear-missing>${t('cpClearMissing')}</button></div>` : ''}
       <ul class="bag-list cart-list">${lines.map(l => html`
         <li class="bag-line cart-line ${l.available < 1 ? 'is-out' : ''}" data-line="${keyOf(l)}">
-          <a href="${productUrl(l.product)}"><img src="${safeUrl(imageOf(l.product), '/assets/image-placeholder.svg')}" alt="" width="76" height="100" loading="lazy"></a>
+          <a href="${productUrl(l.product)}"><img src="${safeUrl(thumbImage(imageOf(l.product)), '/assets/image-placeholder.svg')}" alt="" width="76" height="100" loading="lazy"></a>
           <div>
             <a class="bag-title" href="${productUrl(l.product)}">${titleOf(l.product)}</a>
             <p class="bag-meta">${l.size !== 'Standard' ? html`${t('size')}: ${l.size}` : ''}${l.color ? html` · ${t('color')}: ${colorLabel(l)}` : ''}</p>
@@ -90,9 +105,10 @@ async function render() {
       <dl class="cart-totals">
         <div><dt>${t('cartSubtotal')}</dt><dd>${money(subtotal)}</dd></div>
         ${savings > 0 ? html`<div class="bag-savings"><dt>${t('cartSaved')}</dt><dd>−${money(savings)}</dd></div>` : ''}
-        <div><dt>${t('cpDelivery')}</dt><dd class="muted">${t('cpDeliveryEst')}</dd></div>
-        <div class="bag-total"><dt>${t('cpEstTotal')}</dt><dd>${money(subtotal + 70)}–${money(subtotal + 140)}</dd></div>
+        <div><dt>${t('cpDelivery')}</dt><dd class="muted">${freeShip ? t('cpFreeDelivery') : t('cpDeliveryEst', { inside: money(fees.inside), outside: money(fees.outside) })}</dd></div>
+        <div class="bag-total"><dt>${t('cpEstTotal')}</dt><dd>${freeShip ? money(subtotal) : html`${money(subtotal + Math.min(fees.inside, fees.outside))}–${money(subtotal + Math.max(fees.inside, fees.outside))}`}</dd></div>
       </dl>
+      ${shipProgress(subtotal)}
       ${savings > 0 ? html`<p class="bag-savings cart-save-note">${icon('sparkle', 16)} ${t('cpSaveOrder', { amount: money(savings) })}</p>` : ''}
       <a class="btn btn-primary btn-block btn-lg" href="/checkout" data-checkout ${blocked ? 'aria-disabled="true"' : ''}>${t('cartCheckout')}</a>
       <ul class="cart-assure muted">
@@ -141,4 +157,6 @@ on(document, 'click', '[data-checkout]', (e, a) => {
 
 bag.cart.subscribe(() => render());
 onLangChange(() => render());
+onSettingsUpdate(() => render());
+loadSettings().catch(() => {});
 render();

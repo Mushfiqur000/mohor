@@ -1,6 +1,7 @@
 // Our story — static, crawlable content; Bangla comes from extend() + data-i18n.
 import { boot, CONTACT } from '/assets/js/core/layout.js';
 import { extend } from '/assets/js/core/i18n.js';
+import { loadSettings, onSettingsUpdate } from '/assets/js/core/settings.js';
 
 extend({
   en: {
@@ -45,10 +46,19 @@ extend({
   },
 });
 
-await boot({ page: 'about' });
+boot({ page: 'about' });
 
-// Keep contact links in sync with the single source of truth.
-const wa = document.querySelector('#about-contact .btn-wa');
-if (wa) wa.href = `https://wa.me/${CONTACT.whatsapp}`;
-const social = document.querySelectorAll('#about-social a');
-[CONTACT.facebook, CONTACT.instagram, CONTACT.messenger].forEach((href, i) => { if (social[i] && href) social[i].href = href; });
+// Keep contact links in sync with Admin → Settings (WhatsApp, phone, email).
+function syncContact() {
+  const wa = document.querySelector('#about-contact .btn-wa');
+  if (wa) wa.href = `https://wa.me/${CONTACT.whatsapp}`;
+  const tel = document.querySelector('#about-contact a[href^="tel:"]');
+  if (tel) { tel.href = `tel:${CONTACT.phone}`; tel.textContent = CONTACT.phoneLabel; }
+  const mail = document.querySelector('#about-contact a[href^="mailto:"]');
+  if (mail) { mail.href = `mailto:${CONTACT.email}`; mail.textContent = CONTACT.email; }
+  const social = document.querySelectorAll('#about-social a');
+  [CONTACT.facebook, CONTACT.instagram, CONTACT.messenger].forEach((href, i) => { if (social[i] && href) social[i].href = href; });
+}
+syncContact();
+onSettingsUpdate(syncContact);
+loadSettings().then(syncContact).catch(() => {});

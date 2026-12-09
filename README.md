@@ -2,13 +2,16 @@
 
 Heritage womenswear from Sylhet. Mobile-first storefront and admin panel, running on **Cloudflare Workers + D1** (free plan).
 
+**v3** — faster (edge cache, instant chrome, device caches, preloading), fixed server rendering and many bugs, refined design. See [docs/UPGRADE-v3.md](docs/UPGRADE-v3.md).
+
 ## Architecture
 | Piece | Where |
 |---|---|
 | API (auth, products, cart, orders, admin, uploads, Telegram, Meta CAPI) | `_worker.js` |
 | Config | `wrangler.jsonc`, `_headers` (CSP & security), `_redirects` |
 | Design system | `assets/css/mohor.css` (+ `assets/css/pages/*`) |
-| Shared front-end modules | `assets/js/core/*` (no build step, ES modules + JSDoc types) |
+| Shared front-end modules | `assets/js/core/*` (no build step, ES modules + JSDoc types); `assets/js/head.js` runs before first paint |
+| Fonts | `assets/fonts/*` (self-hosted Fraunces, Work Sans, Hind Siliguri) |
 | Pages | `*.html` + `assets/js/pages/*` |
 | Admin | `/admin` |
 | Offline / PWA | `sw.js`, `manifest.webmanifest` |

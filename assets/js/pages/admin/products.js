@@ -3,7 +3,7 @@ import { t } from '/assets/js/core/i18n.js';
 import { api } from '/assets/js/core/api.js';
 import { money, number } from '/assets/js/core/format.js';
 import { icon, toast, busy } from '/assets/js/core/ui.js';
-import { CATEGORIES, loadCategories } from '/assets/js/core/catalog.js';
+import { CATEGORIES, loadCategories, thumbImage } from '/assets/js/core/catalog.js';
 import { PRODUCT_STATUSES, pStatusLabel, title, fail, ask, dirty, leaveOk, loadingView, errorView, freshView } from './shared.js';
 import { uploadImage } from './upload.js';
 
@@ -133,7 +133,7 @@ function drawList(view) {
     <ul class="adm-cards">${list.map(p => { const q = productTotal(p); return html`
       <li class="adm-row adm-prow">
         <input type="checkbox" class="adm-pick" data-pick="${p.id}" aria-label="${title(p)}" ${st.selected.has(p.id) ? 'checked' : ''}>
-        <img class="adm-thumb" src="${safeUrl(p.thumbnail || p.images?.[0], '/assets/image-placeholder.svg')}" alt="" width="56" height="70" loading="lazy">
+        <img class="adm-thumb" src="${safeUrl(thumbImage(p.thumbnail || p.images?.[0]), '/assets/image-placeholder.svg')}" alt="" width="56" height="70" loading="lazy">
         <div class="adm-row-main">
           <div class="adm-row-top"><strong>${title(p)}</strong>${p.featured ? html`<span class="badge badge-soft">★ ${t('admFeatured')}</span>` : ''}</div>
           <div><strong>${money(p.price)}</strong> ${p.originalPrice > p.price ? html`<s class="muted">${money(p.originalPrice)}</s>` : ''} <span class="muted">· ${p.category || '—'}</span></div>

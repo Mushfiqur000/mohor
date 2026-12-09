@@ -5,16 +5,37 @@
   Strict-Transport-Security: max-age=31536000; includeSubDomains
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
   Cross-Origin-Opener-Policy: same-origin
-  Content-Security-Policy: default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests
 
-/assets/*
-  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
-
+# Code is revalidated on every visit (cheap 304s), so a deploy can never mix
+# new HTML with old JavaScript. v2 combined two overlapping rules here, which
+# could keep old scripts for up to 7 days.
 /assets/js/*
-  Cache-Control: public, max-age=86400, stale-while-revalidate=86400
+  Cache-Control: public, max-age=0, must-revalidate
 
 /assets/css/*
-  Cache-Control: public, max-age=86400, stale-while-revalidate=86400
+  Cache-Control: public, max-age=0, must-revalidate
+
+/assets/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/assets/banner-*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/assets/logo-*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/assets/favicon-*
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/assets/apple-touch-icon.png
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/assets/og-image.jpg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
+
+/assets/image-placeholder.svg
+  Cache-Control: public, max-age=604800, stale-while-revalidate=86400
 
 /sw.js
   Cache-Control: no-cache

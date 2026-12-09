@@ -5,7 +5,7 @@ import { extend, t, onLangChange } from '/assets/js/core/i18n.js';
 import { html, mount, on, $ } from '/assets/js/core/dom.js';
 import { icon, toast, skeletonCards, emptyState, copyText, confirmDialog } from '/assets/js/core/ui.js';
 import { productCard, bindCards, openQuickAdd } from '/assets/js/core/cards.js';
-import { loadProducts, inStock } from '/assets/js/core/catalog.js';
+import { loadProducts, onCatalogUpdate, inStock } from '/assets/js/core/catalog.js';
 import { wishlist } from '/assets/js/core/wishlist.js';
 import { number } from '/assets/js/core/format.js';
 import { track } from '/assets/js/core/analytics.js';
@@ -33,7 +33,7 @@ extend({
   },
 });
 
-await boot({ page: 'wishlist' });
+boot({ page: 'wishlist' });
 
 const params = new URLSearchParams(location.search);
 const sharedIds = (params.get('ids') || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 60);
@@ -101,7 +101,7 @@ on(grid, 'click', '[data-wl-remove]', (e, btn) => {
   const id = btn.dataset.wlRemove;
   const before = wishlist.get();
   wishlist.set(list => list.filter(x => x !== id));
-  toast(t('wishlistRemoved'), { type: 'success', action: { label: t('back'), onClick: () => wishlist.set(before) } });
+  toast(t('wishlistRemoved'), { type: 'success', action: { label: t('undo'), onClick: () => wishlist.set(before) } });
 });
 on(grid, 'click', '[data-retry]', () => load());
 on(actions, 'click', '[data-share]', async () => {
@@ -123,4 +123,5 @@ on(actions, 'click', '[data-save-all]', () => {
 // The heart on a card toggles the store; re-render so the grid stays in sync.
 wishlist.subscribe(() => { if (!shared && state === 'ready') render(); });
 onLangChange(render);
+onCatalogUpdate(list => { products = list; if (state === 'ready') render(); });
 load();

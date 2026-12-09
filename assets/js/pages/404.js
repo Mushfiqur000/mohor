@@ -8,7 +8,7 @@ extend({
   bn: { nfTitle1: 'এই পেজটি', nfTitle2: 'হারিয়ে গেছে', nfText: 'লিংকটি পুরোনো বা ভুল হতে পারে। কোনো পণ্য খুঁজুন, অথবা নিচ থেকে ফিরে যান।', nfShop: 'কালেকশন দেখুন', nfSearch: 'পণ্য খুঁজুন', nfHome: 'হোম', nfHelp: 'সাহায্য লাগবে?' },
 });
 
-await boot({ page: '404' });
+boot({ page: '404' });
 
 function render() {
   mount($('#nf-title'), html`${t('nfTitle1')} <em>${t('nfTitle2')}</em>`);

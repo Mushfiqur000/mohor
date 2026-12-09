@@ -6,3 +6,4 @@
 /order-history       /orders           301
 /order-history.html  /orders           301
 /order-history/      /orders           301
+/favicon.ico         /assets/favicon-32.png 301

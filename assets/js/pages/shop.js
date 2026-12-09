@@ -4,7 +4,7 @@
 import { boot } from '/assets/js/core/layout.js';
 import { html, mount, $, on, debounce } from '/assets/js/core/dom.js';
 import { t, extend, onLangChange } from '/assets/js/core/i18n.js';
-import { loadProducts, pricing, inStock, colorsOf, matches, categoryLabel, CATEGORIES } from '/assets/js/core/catalog.js';
+import { loadProducts, onCatalogUpdate, pricing, inStock, colorsOf, matches, categoryLabel, CATEGORIES } from '/assets/js/core/catalog.js';
 import { renderGrid, bindCards } from '/assets/js/core/cards.js';
 import { icon, sheet, skeletonCards, emptyState } from '/assets/js/core/ui.js';
 import { money, number } from '/assets/js/core/format.js';
@@ -39,7 +39,7 @@ extend({
   },
 });
 
-await boot({ page: 'shop' });
+boot({ page: 'shop' });
 
 const PAGE = 12;
 const SORTS = ['featured', 'newest', 'price-asc', 'price-desc', 'discount'];
@@ -223,7 +223,7 @@ function render() {
   paintSwatches(side);
   if (filterSheet?.el.isConnected && filterSheet.el.open) { filterSheet.setBody(filtersMarkup('sheet')); paintSwatches(filterSheet.body); updateSheetFooter(); }
 
-  if (status === 'loading') { mount(grid, skeletonCards(8)); mount($('#shop-count'), ''); mount($('#shop-more'), ''); return; }
+  if (status === 'loading') { if (!grid.querySelector('.card')) mount(grid, skeletonCards(8)); mount($('#shop-count'), ''); mount($('#shop-more'), ''); return; }
   if (status === 'error') {
     mount(grid, html`<div class="empty shop-empty"><div class="empty-icon">${icon('info', 30)}</div><h3 class="empty-title">${t('errorGeneric')}</h3><button class="btn btn-primary" type="button" data-retry>${t('retry')}</button></div>`);
     mount($('#shop-count'), ''); mount($('#shop-more'), ''); return;
@@ -331,3 +331,4 @@ writeState({}, { replace: true });
 load();
 
 onLangChange(() => { renderStatic(); renderToolbar(); render(); filterSheet?.el.remove(); filterSheet = null; });
+onCatalogUpdate(list => { products = list; if (status !== 'loading') { status = 'ready'; render(); } });

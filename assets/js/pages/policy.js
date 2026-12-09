@@ -2,6 +2,8 @@
 import { boot } from '/assets/js/core/layout.js';
 import { extend } from '/assets/js/core/i18n.js';
 import { $$ } from '/assets/js/core/dom.js';
+import { money } from '/assets/js/core/format.js';
+import { deliveryFees, loadSettings, onSettingsUpdate } from '/assets/js/core/settings.js';
 
 extend({
   en: {
@@ -56,7 +58,18 @@ extend({
   },
 });
 
-await boot({ page: 'policy' });
+boot({ page: 'policy' });
+
+// Rates come from Admin → Settings, so the page never disagrees with checkout.
+const paintFees = () => {
+  const fees = deliveryFees();
+  const cells = $$('.rate-fee');
+  if (cells[0]) cells[0].textContent = money(fees.inside);
+  if (cells[1]) cells[1].textContent = money(fees.outside);
+};
+paintFees();
+onSettingsUpdate(paintFees);
+loadSettings().then(paintFees).catch(() => {});
 
 // Highlight the section index chip for the section in view.
 const chips = $$('.policy-chips a');
@@ -64,7 +77,12 @@ const byId = new Map(chips.map(a => [a.getAttribute('href').slice(1), a]));
 const setActive = id => chips.forEach(a => {
   const on = a === byId.get(id);
   a.classList.toggle('is-on', on);
-  if (on) { a.setAttribute('aria-current', 'true'); a.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } else a.removeAttribute('aria-current');
+  if (on) {
+    a.setAttribute('aria-current', 'true');
+    // Scroll the chip row sideways only — scrollIntoView() also moved the page, fighting the reader's scroll.
+    const row = a.closest('.policy-chips');
+    if (row && row.scrollWidth > row.clientWidth) row.scrollTo({ left: a.offsetLeft - (row.clientWidth - a.offsetWidth) / 2, behavior: 'smooth' });
+  } else a.removeAttribute('aria-current');
 });
 if ('IntersectionObserver' in window) {
   const io = new IntersectionObserver(entries => {

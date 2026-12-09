@@ -173,28 +173,45 @@ let schemaReady = null;
 const tableColumns = new Map();
 
 async function ensureSchema(env) {
-  if (!schemaReady) {
-    schemaReady = (async () => {
-      for (const [table, def] of Object.entries(SCHEMA)) {
-        await env.DB.prepare(def.create).run();
-        const { results = [] } = await env.DB.prepare(`PRAGMA table_info(${table})`).all();
-        const existing = new Set(results.map(c => c.name));
-        for (const [column, type] of Object.entries(def.columns)) {
-          if (!existing.has(column)) {
-            await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN "${column}" ${type}`).run();
-            existing.add(column);
-          }
-        }
-        tableColumns.set(table, existing);
-      }
-      // Legacy orders keyed by order_id: backfill the canonical id column.
-      if (tableColumns.get('orders').has('order_id')) {
-        await env.DB.prepare('UPDATE orders SET id = order_id WHERE id IS NULL').run();
-      }
-      await env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(Date.now()).run();
-    })().catch(error => { schemaReady = null; throw error; });
-  }
+  if (!schemaReady) schemaReady = migrateSchema(env).catch(error => { schemaReady = null; throw error; });
   return schemaReady;
+}
+
+// v3: the old version ran ~18 sequential D1 queries on every cold start. Now all
+// CREATE IF NOT EXISTS + PRAGMA reads go in a single batch (one round trip); the
+// rare ALTERs only run right after an upgrade adds a column.
+async function migrateSchema(env) {
+  const tables = Object.entries(SCHEMA);
+  let infos;
+  try {
+    const results = await env.DB.batch([
+      ...tables.map(([, def]) => env.DB.prepare(def.create)),
+      ...tables.map(([table]) => env.DB.prepare(`PRAGMA table_info(${table})`)),
+    ]);
+    infos = results.slice(tables.length).map(result => result?.results || []);
+    if (infos.length !== tables.length) throw new Error('unexpected batch result');
+  } catch (error) {
+    console.warn('Batched schema check failed, using sequential fallback:', error?.message || error);
+    infos = [];
+    for (const [table, def] of tables) {
+      await env.DB.prepare(def.create).run();
+      infos.push((await env.DB.prepare(`PRAGMA table_info(${table})`).all()).results || []);
+    }
+  }
+  for (const [index, [table, def]] of tables.entries()) {
+    const existing = new Set(infos[index].map(column => column.name));
+    for (const [column, type] of Object.entries(def.columns)) {
+      if (!existing.has(column)) {
+        await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN "${column}" ${type}`).run();
+        existing.add(column);
+      }
+    }
+    tableColumns.set(table, existing);
+  }
+  // Legacy orders keyed by order_id: backfill the canonical id column.
+  if (tableColumns.get('orders').has('order_id')) {
+    await env.DB.prepare('UPDATE orders SET id = order_id WHERE id IS NULL').run();
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -249,6 +266,155 @@ async function verifyJWT(token, secret) {
     if (!payload.exp || payload.exp < Math.floor(Date.now() / 1000)) return null;
     return payload;
   } catch { return null; }
+}
+
+// --------------------------------------------------------------------------
+// Edge cache (v3). Worker responses are NOT cached by Cloudflare automatically,
+// so public pages and catalog JSON used to hit D1 on every single request.
+// They are now kept in the colo cache: fresh for EDGE_FRESH seconds, then served
+// stale while one background refresh runs. Admin writes and orders purge them.
+// --------------------------------------------------------------------------
+
+const EDGE_NAMESPACE = '/__edge/v3';
+const EDGE_FRESH = 30;
+const EDGE_KEEP = 900;
+const edgeRefreshing = new Set();
+const edgeGenerations = new Map();
+
+function edgeOrigins(c) {
+  const origins = new Set([c.url.origin]);
+  try {
+    const configured = new URL(c.env.PUBLIC_ORIGIN || c.url.origin);
+    origins.add(configured.origin);
+    if (!/^[\d.]+$|^\[|^localhost$/.test(configured.hostname)) {
+      const twin = new URL(configured.origin);
+      twin.hostname = configured.hostname.startsWith('www.') ? configured.hostname.slice(4) : `www.${configured.hostname}`;
+      origins.add(twin.origin);
+    }
+  } catch { /* ignore */ }
+  return [...origins];
+}
+
+const edgeKey = (origin, keyPath) => new Request(`${origin}${EDGE_NAMESPACE}${keyPath}`, { method: 'GET' });
+
+/**
+ * Purging bumps a per-origin "generation" stored in the cache itself, so a write
+ * costs a couple of cache operations however many products changed (the free
+ * plan allows only 50 subrequests per request). Isolates re-read it every 5 s.
+ */
+async function edgeGeneration(cache, origin) {
+  const known = edgeGenerations.get(origin);
+  if (known && Date.now() - known.at < 5000) return known.value;
+  let value = '';
+  try { const hit = await cache.match(edgeKey(origin, '/__generation')); value = hit ? await hit.text() : ''; } catch { value = known?.value || ''; }
+  // Without a stored generation, keys rotate every 15 minutes.
+  if (!value) value = `t${Math.floor(Date.now() / (EDGE_KEEP * 1000))}`;
+  edgeGenerations.set(origin, { value, at: Date.now() });
+  return value;
+}
+
+async function storeEdge(cache, key, response) {
+  const headers = new Headers(response.headers);
+  headers.set('Cache-Control', `public, max-age=${EDGE_KEEP}`);
+  headers.set('X-Edge-Stored', String(Date.now()));
+  headers.delete('Set-Cookie');
+  headers.delete('Vary');
+  await cache.put(key, new Response(await response.arrayBuffer(), { status: response.status, headers }));
+}
+
+/**
+ * Serves `produce()` through the colo cache: fresh for EDGE_FRESH seconds, then
+ * served stale while one background refresh runs. `finalize(headers)` sets what
+ * the browser sees (cache policy, CORS, security headers).
+ */
+async function edgeCached(c, keyPath, produce, finalize) {
+  const cache = globalThis.caches?.default;
+  const shape = (response, state) => {
+    if (!response) return response;
+    const headers = new Headers(response.headers);
+    headers.delete('X-Edge-Stored');
+    finalize?.(headers);
+    headers.set('X-Edge-Cache', state);
+    return new Response(c.request.method === 'HEAD' ? null : response.body, { status: response.status, headers });
+  };
+  if (!cache) return shape(await produce(), 'BYPASS');
+  let key;
+  let hit = null;
+  try {
+    key = edgeKey(c.url.origin, `/g${await edgeGeneration(cache, c.url.origin)}${keyPath}`);
+    hit = await cache.match(key);
+  } catch { hit = null; }
+  if (!key) return shape(await produce(), 'BYPASS');
+  if (hit) {
+    const age = (Date.now() - Number(hit.headers.get('X-Edge-Stored') || 0)) / 1000;
+    if (age > EDGE_FRESH && !edgeRefreshing.has(key.url)) {
+      edgeRefreshing.add(key.url);
+      c.background(Promise.resolve().then(produce)
+        .then(fresh => (fresh && fresh.status === 200 ? storeEdge(cache, key, fresh) : null))
+        .finally(() => edgeRefreshing.delete(key.url)));
+    }
+    return shape(hit, age > EDGE_FRESH ? 'STALE' : 'HIT');
+  }
+  const response = await produce();
+  if (response && response.status === 200 && response.body) {
+    const [forBrowser, forCache] = response.body.tee();
+    c.background(storeEdge(cache, key, new Response(forCache, { status: response.status, headers: response.headers })));
+    return shape(new Response(forBrowser, { status: response.status, headers: response.headers }), 'MISS');
+  }
+  return shape(response, 'MISS');
+}
+
+/** Invalidates every cached page and catalog response (best effort, never throws). */
+async function purgeEdge(c) {
+  const cache = globalThis.caches?.default;
+  if (!cache) return;
+  const value = `p${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  await Promise.all(edgeOrigins(c).map(async origin => {
+    try {
+      await cache.put(edgeKey(origin, '/__generation'), new Response(value, { headers: { 'Cache-Control': 'public, max-age=31536000' } }));
+      edgeGenerations.set(origin, { value, at: Date.now() });
+    } catch (error) { console.error('Edge purge failed', origin, error?.message || error); }
+  }));
+}
+
+const CSP = "default-src 'self'; script-src 'self' https://connect.facebook.net; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https:; connect-src 'self' https://www.facebook.com https://connect.facebook.net; frame-src https://www.facebook.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'; object-src 'none'; manifest-src 'self'; worker-src 'self'; upgrade-insecure-requests";
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Content-Security-Policy': CSP,
+};
+/** HTML generated by the Worker does not receive the `_headers` rules, so it gets them here. */
+function htmlHeaders(cacheControl = 'public, max-age=0, must-revalidate', extra = {}) {
+  const headers = new Headers({ 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': cacheControl, ...extra });
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) headers.set(key, value);
+  return headers;
+}
+const applyHtmlPolicy = headers => {
+  headers.set('Cache-Control', 'public, max-age=0, must-revalidate');
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) headers.set(key, value);
+};
+
+/**
+ * Reads a static page through the ASSETS binding. With html_handling
+ * "auto-trailing-slash", `/product.html` answers with a 307 to `/product`, which
+ * silently disabled every server-rendered page in v2. Clean paths are used and
+ * a redirect is followed (at most twice) for safety.
+ */
+async function assetHtml(env, request, cleanPath) {
+  const headers = new Headers(request.headers);
+  for (const name of ['If-None-Match', 'If-Modified-Since', 'Range']) headers.delete(name);
+  let url = new URL(cleanPath, request.url);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await env.ASSETS.fetch(new Request(url, { method: 'GET', headers, redirect: 'manual' }));
+    const location = response.headers.get('Location');
+    if (response.status >= 300 && response.status < 400 && location) { url = new URL(location, url); continue; }
+    return response.ok ? response : null;
+  }
+  return null;
 }
 
 // --------------------------------------------------------------------------
@@ -350,54 +516,126 @@ async function productSitemap(request, env) {
         .join('');
       return `<url><loc>${xmlEscape(loc)}</loc>${images}</url>`;
     }).join('');
-  return `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url><loc>${xmlEscape(`${origin}/`)}</loc></url><url><loc>${xmlEscape(`${origin}/shop`)}</loc></url>${categoryUrls}${urls}</urlset>`;
+  const staticUrls = ['/about', '/policy'].map(path => `<url><loc>${xmlEscape(`${origin}${path}`)}</loc></url>`).join('');
+  return `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1"><url><loc>${xmlEscape(`${origin}/`)}</loc></url><url><loc>${xmlEscape(`${origin}/shop`)}</loc></url>${staticUrls}${categoryUrls}${urls}</urlset>`;
 }
+
+const CATEGORY_LABELS = { 'three-piece': 'Three-piece', kurti: 'Kurti', khadi: 'Khadi', saree: 'Saree' };
+const CARD_WIDTHS = [320, 640, 960];
+const CARD_SIZES = '(min-width: 1100px) 25vw, (min-width: 640px) 33vw, 50vw';
+const PDP_WIDTHS = [640, 960, 1280];
+const PDP_SIZES = '(min-width: 900px) 55vw, 100vw';
+const HERO_WIDTHS = [640, 960, 1280, 1920];
+const money = value => `৳${Math.round(Number(value) || 0).toLocaleString('en-IN')}`;
+const ICON_HEART = '<svg class="icon " width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg>';
+const ICON_PLUS = '<svg class="icon " width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14"/></svg>';
+
+function categoryName(key, settings) {
+  const custom = Array.isArray(settings?.categories) ? settings.categories.find(category => category?.key === key) : null;
+  return custom?.name?.en || CATEGORY_LABELS[key] || (key ? String(key).replace(/-/g, ' ') : 'Other');
+}
+
+/** Mirrors catalog.js pricing() so server-rendered and browser-rendered prices match. */
+function displayPricing(product, settings = {}) {
+  let price = num(product.price);
+  let original = num(product.originalPrice) > price ? num(product.originalPrice) : 0;
+  const pct = num(settings.discountPercent);
+  const saleRunning = settings.saleActive && pct > 0 && pct <= 90 && (!settings.saleEndTime || Date.parse(settings.saleEndTime) > Date.now());
+  if (!original && saleRunning) { original = price; price = Math.round(price * (1 - pct / 100)); }
+  const percent = original ? Math.round((1 - price / original) * 100) : 0;
+  return { price, original, percent };
+}
+
+function totalStockOf(product) {
+  const sizes = Array.isArray(product.sizes) && product.sizes.length ? product.sizes : ['Standard'];
+  const colors = colorKeys(product);
+  if (product.variantStock && typeof product.variantStock === 'object' && Object.keys(product.variantStock).length) {
+    return (colors.length ? colors : ['']).reduce((sum, color) => sum + sizes.reduce((s, size) => s + stockFor(product, size, color), 0), 0);
+  }
+  return sizes.reduce((sum, size) => sum + stockFor(product, size, ''), 0);
+}
+
+function productImages(product, limit = 10) {
+  return [product.thumbnail, ...(Array.isArray(product.images) ? product.images : [])]
+    .filter(Boolean).filter((value, index, list) => list.indexOf(value) === index).slice(0, limit);
+}
+
+function colorSwatches(product) {
+  const list = Array.isArray(product.colors) ? product.colors : (product.colors?.en || []);
+  return list.slice(0, 5).map(c => (typeof c === 'object' && /^#[0-9a-f]{3,8}$/i.test(c?.hex || '') ? c.hex : '#c8bfb3'));
+}
+
+/** Same markup as assets/js/core/cards.js productCard(), so hydration causes no jump. */
+function cardHtml(product, settings, { eager = false } = {}) {
+  const title = String(product.title?.en || product.title || product.id);
+  const id = escapeHtml(product.id);
+  const url = `/product?id=${encodeURIComponent(product.id)}`;
+  const slides = productImages(product, 6);
+  if (!slides.length) slides.push('/assets/image-placeholder.svg');
+  const { price, original, percent } = displayPricing(product, settings);
+  const available = productHasStock(product);
+  const stock = totalStockOf(product);
+  const swatches = colorSwatches(product);
+  // First photo only; the browser adds the others on demand (see cards.js).
+  const imgs = `<img class="card-slide is-active" data-slide="0" ${responsiveImageAttrs(slides[0], CARD_WIDTHS, CARD_SIZES)} alt="${escapeHtml(title)}" loading="${eager ? 'eager' : 'lazy'}" decoding="async" width="600" height="800">`;
+  const extra = slides.length > 1 ? ` data-images="${escapeHtml(JSON.stringify(slides.slice(1)))}"` : '';
+  const dots = slides.length > 1
+    ? `<div class="card-slider-dots" aria-label="${escapeHtml(title)} images">${slides.map((_, index) => `<button type="button" class="card-slider-dot${index === 0 ? ' is-active' : ''}" data-slider-dot="${index}" aria-label="Image ${index + 1} of ${slides.length}" aria-current="${index === 0}"></button>`).join('')}</div>`
+    : '';
+  const badges = `${!available ? '<span class="badge badge-ink">Sold out</span>' : percent ? `<span class="badge badge-sale">−${percent}%</span>` : ''}${available && stock > 0 && stock <= 3 ? `<span class="badge badge-soft">Only ${stock} left</span>` : ''}`;
+  return `<article class="card${available ? '' : ' is-soldout'}" data-id="${id}"><div class="card-media" data-card-slider${extra}><a class="card-media-link" href="${url}" aria-label="${escapeHtml(title)}"><div class="card-slides">${imgs}</div></a>${dots}<span class="card-badges">${badges}</span></div><button class="card-wish" type="button" data-wish="${id}" aria-pressed="false" aria-label="Wishlist">${ICON_HEART}</button><div class="card-info"><p class="card-cat">${escapeHtml(categoryName(product.category, settings))}</p><h3 class="card-title"><a href="${url}">${escapeHtml(title)}</a></h3><div class="card-row"><p class="price"><span class="price-now">${money(price)}</span>${original ? ` <s class="price-was">${money(original)}</s>` : ''}</p>${swatches.length > 1 ? `<span class="card-swatches" aria-hidden="true">${swatches.map(hexValue => `<i style="--sw:${hexValue}"></i>`).join('')}</span>` : ''}</div></div>${available ? `<button class="card-add" type="button" data-quick="${id}" aria-label="Add to bag">${ICON_PLUS}</button>` : ''}</article>`;
+}
+
+const absoluteUrl = (value, origin) => { try { return new URL(value, origin).href; } catch { return value; } };
 
 async function productHtml(request, env) {
   const id = new URL(request.url).searchParams.get('id');
   if (id === null) return null;
-  const product = await getActiveProduct(id, env);
+  await ensureSchema(env);
+  const [product, settings] = await Promise.all([getActiveProduct(id, env), getSettings(env)]);
   if (!product || product.status !== 'active') return productNotFound(request, env);
-  const asset = await env.ASSETS.fetch(new Request(new URL('/product.html', request.url), { method: 'GET', headers: request.headers }));
-  if (!asset.ok) return null;
+  const asset = await assetHtml(env, request, '/product');
+  if (!asset) return null;
+  const origin = publicOrigin(request, env);
   const title = String(product.title?.en || product.title || 'Product');
   const description = String(product.description?.en || `${title} — handcrafted by Mohor Clothings in Sylhet.`)
-    .replace(/\s+/g, ' ').trim().slice(0, 180);
-  const image = product.thumbnail || product.images?.[0] || '';
-  const canonical = `${publicOrigin(request, env)}/product?id=${encodeURIComponent(product.id)}`;
-  const images = [image, ...(product.images || [])].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
-  const html = await asset.text();
+    .replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 180);
+  const images = productImages(product);
+  const image = images[0] ? absoluteUrl(images[0], origin) : `${origin}/assets/og-image.jpg`;
+  const canonical = `${origin}/product?id=${encodeURIComponent(product.id)}`;
+  const { price, original } = displayPricing(product, settings);
+  const inStock = productHasStock(product);
   const ld = {
     '@context': 'https://schema.org',
     '@type': 'Product',
     name: title,
     sku: product.id,
-    image: images,
+    image: images.map(src => absoluteUrl(src, origin)),
     description,
-    brand: { '@type': 'Brand', name: 'MOHOR' },
+    category: categoryName(product.category, settings),
+    brand: { '@type': 'Brand', name: 'Mohor Clothings' },
     offers: {
-      '@type': 'Offer',
-      url: canonical,
-      priceCurrency: 'BDT',
-      price: product.price,
-      availability: product.quantity > 0 ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+      '@type': 'Offer', url: canonical, priceCurrency: 'BDT', price, itemCondition: 'https://schema.org/NewCondition',
+      availability: inStock ? 'https://schema.org/InStock' : 'https://schema.org/OutOfStock',
+      seller: { '@type': 'Organization', name: 'Mohor Clothings' },
     },
   };
-  const meta = html
-    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(title)} | MOHOR Clothing</title>`)
+  const gallery = (images.length ? images : ['/assets/image-placeholder.svg']).map((src, index, list) => `<button type="button" class="pdp-slide" data-zoom="${index}" aria-label="Zoom — image ${index + 1} of ${list.length}"><img ${responsiveImageAttrs(src, PDP_WIDTHS, PDP_SIZES)} alt="${escapeHtml(title)} — image ${index + 1} of ${list.length}" width="800" height="1000" loading="${index ? 'lazy' : 'eager'}" fetchpriority="${index ? 'auto' : 'high'}" decoding="async"></button>`).join('');
+  const markup = `<div class="pdp ssr-pdp"><div class="pdp-gallery"><div class="pdp-track" id="pdp-track">${gallery}</div></div><div class="pdp-info"><nav class="crumbs" aria-label="Breadcrumb"><a href="/">Home</a><span aria-hidden="true">/</span><a href="/shop?cat=${encodeURIComponent(product.category || '')}">${escapeHtml(categoryName(product.category, settings))}</a></nav><h1 class="display pdp-title">${escapeHtml(title)}</h1><p class="price pdp-price"><span class="price-now">${money(price)}</span>${original ? ` <s class="price-was">${money(original)}</s>` : ''}</p><p class="pdp-ssr-desc">${escapeHtml(description)}</p></div></div>`;
+  const pageTitle = `${title} — Mohor Clothings`;
+  let page = (await asset.text())
+    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(pageTitle)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/i, `<meta name="description" content="${escapeHtml(description)}">`)
     .replace(/<link rel="canonical" href="[^"]*">/i, `<link rel="canonical" href="${escapeHtml(canonical)}">`)
-    .replace(/<meta property="og:title" content="[^"]*">/i, `<meta property="og:title" content="${escapeHtml(title)} | MOHOR Clothing">`)
+    .replace(/<meta property="og:title" content="[^"]*">/i, `<meta property="og:title" content="${escapeHtml(pageTitle)}">`)
     .replace(/<meta property="og:description" content="[^"]*">/i, `<meta property="og:description" content="${escapeHtml(description)}">`)
     .replace(/<meta property="og:url" content="[^"]*">/i, `<meta property="og:url" content="${escapeHtml(canonical)}">`)
     .replace(/<meta property="og:image" content="[^"]*">/i, `<meta property="og:image" content="${escapeHtml(image)}">`)
-    .replace(/<meta property="og:type" content="website">/i, '<meta property="og:type" content="product">')
-    .replace('</head>', `<meta property="og:image:secure_url" content="${escapeHtml(image)}"><meta property="og:image:alt" content="${escapeHtml(title)}"><meta name="twitter:image" content="${escapeHtml(image)}"><meta property="twitter:image:alt" content="${escapeHtml(title)}"><meta property="product:price:amount" content="${escapeHtml(product.price)}"><meta property="product:price:currency" content="BDT"><script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script></head>`)
-    .replace('<div class="wrap" id="product-root" aria-busy="true">', `<div class="wrap" id="product-root" aria-busy="false"><article class="pdp ssr-product"><div class="pdp-gallery">${images.map((src, index) => `<img src="${escapeHtml(src)}" alt="MOHOR Clothing - ${escapeHtml(title)}" width="800" height="1067" loading="${index ? 'lazy' : 'eager'}">`).join('')}</div><div class="pdp-info"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(description)}</p><p class="pdp-price">৳ ${escapeHtml(product.price)}</p></div></article>`);
-  return new Response(meta, {
-    status: 200,
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' },
-  });
+    .replace(/<meta property="og:type" content="[^"]*">/i, '<meta property="og:type" content="product">')
+    .replace('</head>', `${images[0] ? responsiveImagePreload(images[0], PDP_WIDTHS, PDP_SIZES) : ''}<meta property="og:image:alt" content="${escapeHtml(title)}"><meta name="twitter:image" content="${escapeHtml(image)}"><meta property="product:price:amount" content="${escapeHtml(price)}"><meta property="product:price:currency" content="BDT"><meta property="product:availability" content="${inStock ? 'in stock' : 'out of stock'}"><script type="application/ld+json">${JSON.stringify(ld).replace(/</g, '\\u003c')}</script></head>`);
+  page = page.replace(/<!--pdp-->[\s\S]*?<!--\/pdp-->/, `<!--pdp-->${markup}<!--/pdp-->`)
+    .replace('id="product-root" aria-busy="true"', 'id="product-root" aria-busy="false"');
+  return new Response(page, { status: 200, headers: htmlHeaders() });
 }
 
 function isLegacyProductId(id) {
@@ -413,36 +651,11 @@ async function getActiveProduct(id, env) {
 }
 
 async function productNotFound(request, env) {
-  const notFound = await env.ASSETS.fetch(new Request(new URL('/404.html', request.url), {
-    method: 'GET',
-    headers: request.headers,
-  }));
-  return new Response(notFound.body, {
+  const notFound = await assetHtml(env, request, '/404');
+  return new Response(notFound ? notFound.body : '<!doctype html><title>Not found — Mohor</title><h1>Page not found</h1><p><a href="/shop">Shop the collection</a></p>', {
     status: 404,
-    headers: {
-      'Content-Type': 'text/html; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
-      'X-Robots-Tag': 'noindex',
-    },
+    headers: htmlHeaders('public, max-age=60', { 'X-Robots-Tag': 'noindex' }),
   });
-}
-
-function productCardHtml(product) {
-  const title = String(product.title?.en || product.title || product.id);
-  const image = product.thumbnail || product.images?.[0] || '';
-  return `<article class="product-card ssr-product-card"><a href="/product?id=${encodeURIComponent(product.id)}"><img ${responsiveImageAttrs(image)} alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy" decoding="async"><h2>${escapeHtml(title)}</h2><p>৳ ${escapeHtml(product.price)}</p></a></article>`;
-}
-
-function homeProductCardHtml(product) {
-  const title = String(product.title?.en || product.title || product.id);
-  const image = product.thumbnail || product.images?.[0] || '';
-  if (!image) return '';
-  const url = `/product?id=${encodeURIComponent(product.id)}`;
-  const originalPrice = product.originalPrice > product.price ? product.originalPrice : 0;
-  const price = Math.round(product.price).toLocaleString('en-IN');
-  const original = originalPrice ? `<s class="price-was">৳ ${Math.round(originalPrice).toLocaleString('en-IN')}</s>` : '';
-  const category = String(product.category || 'other').replace(/-/g, ' ');
-  return `<article class="card" data-id="${escapeHtml(product.id)}"><div class="card-media"><a class="card-media-link" href="${url}" aria-label="${escapeHtml(title)}"><div class="card-slides"><img class="card-slide is-active" ${responsiveImageAttrs(image)} alt="MOHOR Clothing - ${escapeHtml(title)}" width="600" height="800" loading="lazy" decoding="async"></div></a></div><div class="card-info"><p class="card-cat">${escapeHtml(category)}</p><h3 class="card-title"><a href="${url}">${escapeHtml(title)}</a></h3><div class="card-row"><p class="price"><span class="price-now">৳ ${price}</span>${original}</p></div></div></article>`;
 }
 
 function productHasStock(product) {
@@ -451,11 +664,16 @@ function productHasStock(product) {
   return (colors.length ? colors : ['']).some(color => sizes.some(size => stockFor(product, size, color) > 0));
 }
 
+function bannerTitle(value) {
+  return value && typeof value === 'object' ? value.en || value.bn || '' : String(value || '');
+}
+
 async function homeHtml(request, env) {
   await ensureSchema(env);
-  const [{ results = [] }, { results: bannerRows = [] }] = await Promise.all([
+  const [{ results = [] }, { results: bannerRows = [] }, settings] = await Promise.all([
     env.DB.prepare('SELECT * FROM products').all(),
     env.DB.prepare('SELECT * FROM banners').all(),
+    getSettings(env),
   ]);
   const banners = bannerRows.map(row => ({
     ...parseRow(row),
@@ -474,68 +692,73 @@ async function homeHtml(request, env) {
   const newestProducts = [...products]
     .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
     .slice(0, 10);
-  const asset = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url), {
-    method: 'GET',
-    headers: request.headers,
-  }));
-  if (!asset.ok) return null;
-  const html = await asset.text();
-  const featuredCards = featuredProducts.map(homeProductCardHtml).join('');
-  const newestCards = newestProducts.map(homeProductCardHtml).join('');
-  let page = html
-    .replace('<div class="grid" id="featured-grid"></div>', `<div class="grid" id="featured-grid">${featuredCards}</div>`)
-    .replace('<div class="rail" id="new-grid"></div>', `<div class="rail" id="new-grid">${newestCards}</div>`);
+  const asset = await assetHtml(env, request, '/');
+  if (!asset) return null;
+  let page = (await asset.text())
+    .replace(/<div class="grid" id="featured-grid">\s*<\/div>/, `<div class="grid" id="featured-grid">${featuredProducts.map(product => cardHtml(product, settings)).join('')}</div>`)
+    .replace(/<div class="rail" id="new-grid">\s*<\/div>/, `<div class="rail" id="new-grid">${newestProducts.map(product => cardHtml(product, settings)).join('')}</div>`);
   if (bannerImage) {
-    const title = banner.title && typeof banner.title === 'object' ? banner.title.en || banner.title.bn || '' : banner.title;
-    const hero = `<img id="hero-img" ${responsiveImageAttrs(bannerImage, [640, 960, 1280, 1920], '100vw')} alt="${escapeHtml(title || 'Mohor Clothings collection')}" width="1920" height="731" fetchpriority="high" decoding="async" data-banner-url="${escapeHtml(bannerImage)}">`;
-    const preload = responsiveImagePreload(bannerImage, [640, 960, 1280, 1920], '100vw');
+    const title = bannerTitle(banner.title);
+    const subtitle = bannerTitle(banner.subtitle);
+    const position = /^\d{1,3}% \d{1,3}%$/.test(banner.objectPosition || '') ? banner.objectPosition : '50% 50%';
+    const hero = `<img id="hero-img" ${responsiveImageAttrs(bannerImage, HERO_WIDTHS, '100vw')} alt="${escapeHtml(title || 'Mohor Clothings collection')}" width="1920" height="731" fetchpriority="high" decoding="async" data-banner-url="${escapeHtml(bannerImage)}" style="object-position:${position}">`;
+    const href = safeLink(banner.link) || '/shop';
+    const label = bannerTitle(banner.buttonText) || 'Shop now';
+    const copy = title || subtitle
+      ? `<div class="hero-copy wrap" id="hero-copy">${title ? `<p class="hero-title">${escapeHtml(title)}</p>` : ''}${subtitle ? `<p class="hero-sub">${escapeHtml(subtitle)}</p>` : ''}<a class="btn btn-primary" href="${escapeHtml(href)}">${escapeHtml(label)}</a></div>`
+      : '';
     page = page
       .replace('<section class="hero" id="hero"', '<section class="hero has-banner" id="hero"')
       .replace(/<img id="hero-img"[^>]*>/i, hero)
-      .replace(/<link rel="preload" as="image"[^>]*>/i, preload);
+      .replace(/<link rel="preload" as="image"[^>]*>/i, responsiveImagePreload(bannerImage, HERO_WIDTHS, '100vw'));
+    if (copy) page = page.replace(/<div class="hero-copy wrap" id="hero-copy" hidden>\s*<\/div>/, copy);
   }
-  return new Response(page, {
-      status: 200,
-      headers: {
-        'Content-Type': 'text/html; charset=utf-8',
-        'Cache-Control': 'public, max-age=0, s-maxage=60, stale-while-revalidate=60',
-      },
-    });
+  return new Response(page, { status: 200, headers: htmlHeaders() });
 }
+
+const shopCategories = url => [...new Set(
+  [...url.searchParams.getAll('cat'), ...url.searchParams.getAll('category')]
+    .flatMap(value => value.split(','))
+    .map(value => value.trim().toLowerCase())
+    .filter(Boolean),
+)].sort();
 
 async function shopHtml(request, env) {
   const url = new URL(request.url);
   await ensureSchema(env);
-  const categories = [...new Set(
-    [...url.searchParams.getAll('cat'), ...url.searchParams.getAll('category')]
-      .flatMap(value => value.split(','))
-      .map(value => value.trim().toLowerCase())
-      .filter(Boolean),
-  )];
-  const { results = [] } = await env.DB.prepare('SELECT * FROM products').all();
-  const products = results.map(row => normalizeProduct(row, env))
-    .filter(product => product.status === 'active'
-      && (!categories.length || categories.includes(String(product.category || '').toLowerCase())));
+  const categories = shopCategories(url);
+  const [{ results = [] }, settings] = await Promise.all([env.DB.prepare('SELECT * FROM products').all(), getSettings(env)]);
+  const all = results.map(row => normalizeProduct(row, env))
+    .filter(product => product.status === 'active' && !isLegacyProductId(product.id))
+    .sort((a, b) => a.displayOrder - b.displayOrder || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const products = all.filter(product => !categories.length || categories.includes(String(product.category || '').toLowerCase()));
+  let noindex = false;
   if (categories.length && !products.length) {
-    return new Response('<!doctype html><title>Category not found — MOHOR</title><h1>Category not found</h1>', {
-      status: 404,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Robots-Tag': 'noindex', 'Cache-Control': 'public, max-age=300' },
-    });
+    const known = key => key === 'on-sale' || CATEGORY_LABELS[key]
+      || all.some(product => String(product.category || '').toLowerCase() === key)
+      || (Array.isArray(settings.categories) && settings.categories.some(category => category?.key === key));
+    if (!categories.every(known)) return productNotFound(request, env);
+    noindex = true;
   }
-  const asset = await env.ASSETS.fetch(new Request(new URL('/shop.html', request.url), { headers: request.headers }));
-  if (!asset.ok) return null;
-  const html = await asset.text();
+  const asset = await assetHtml(env, request, '/shop');
+  if (!asset) return null;
   const origin = publicOrigin(request, env);
-  const category = categories.length ? categories.join(',') : '';
+  const category = categories.join(',');
   const canonical = category ? `${origin}/shop?cat=${encodeURIComponent(category)}` : `${origin}/shop`;
-  const title = category ? `${category.replace(/-/g, ' ')} — MOHOR Clothing` : 'Shop the collection — MOHOR Clothing';
-  return new Response(html
+  const label = categories.map(key => categoryName(key, settings)).join(', ');
+  const title = label ? `${label} — Mohor Clothings` : 'Shop the collection — Mohor Clothings';
+  // Same order as the browser's default "featured" sort, first page only.
+  const ordered = products.map((product, index) => [product, index]).sort(([a, ia], [b, ib]) =>
+    Number(productHasStock(b)) - Number(productHasStock(a)) || Number(Boolean(b.featured)) - Number(Boolean(a.featured))
+    || (a.displayOrder || 0) - (b.displayOrder || 0) || ia - ib).map(([product]) => product);
+  const cards = ordered.slice(0, 12).map((product, index) => cardHtml(product, settings, { eager: index < 4 })).join('');
+  const page = (await asset.text())
     .replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(title)}</title>`)
     .replace(/<link rel="canonical" href="[^"]*">/i, `<link rel="canonical" href="${escapeHtml(canonical)}">`)
-    .replace('<div class="grid" id="shop-grid"></div>', `<div class="grid" id="shop-grid">${products.map(productCardHtml).join('')}</div>`), {
-      status: 200,
-      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' },
-    });
+    .replace(/<meta property="og:url" content="[^"]*">/i, `<meta property="og:url" content="${escapeHtml(canonical)}">`)
+    .replace(/<meta property="og:title" content="[^"]*">/i, `<meta property="og:title" content="${escapeHtml(title)}">`)
+    .replace(/<div class="grid" id="shop-grid">\s*<\/div>/, `<div class="grid" id="shop-grid">${cards}</div>`);
+  return new Response(page, { status: 200, headers: htmlHeaders(undefined, noindex ? { 'X-Robots-Tag': 'noindex' } : {}) });
 }
 
 function redirectResponse(location) {
@@ -594,6 +817,8 @@ function createContext(request, env, ctx) {
     if (!row || row.reset_at < now) {
       await env.DB.prepare('INSERT OR REPLACE INTO rate_limits (key, count, reset_at) VALUES (?, 1, ?)')
         .bind(key, now + windowSeconds * 1000).run();
+      // Expired windows are cleaned up occasionally, off the request path.
+      if (Math.random() < 0.05) ctx.waitUntil(env.DB.prepare('DELETE FROM rate_limits WHERE reset_at < ?').bind(now).run().catch(() => {}));
       return;
     }
     if (row.count >= limit) throw new HttpError(429, 'Too many requests. Please wait a moment and try again.');
@@ -761,31 +986,43 @@ function adjustStock(product, size, color, delta) {
 function unitPrice(product, settings) {
   let price = product.price;
   const pct = num(settings.discountPercent);
-  const saleRunning = settings.saleActive && pct > 0 && pct < 90
+  const saleRunning = settings.saleActive && pct > 0 && pct <= 90
     && (!settings.saleEndTime || Date.parse(settings.saleEndTime) > Date.now());
   if (saleRunning && !(product.originalPrice > product.price)) price = Math.round(price * (1 - pct / 100));
   return Math.max(0, Math.round(price));
 }
 
-async function updateRow(env, table, id, fields) {
+function updateStmt(env, table, id, fields) {
   const available = tableColumns.get(table);
   const columns = Object.keys(fields).filter(c => available.has(c));
-  if (!columns.length) return;
-  await env.DB.prepare(`UPDATE ${table} SET ${columns.map(c => `"${c}" = ?`).join(', ')} WHERE id = ?`)
-    .bind(...columns.map(c => toDb(fields[c])), id).run();
+  if (!columns.length) return null;
+  return env.DB.prepare(`UPDATE ${table} SET ${columns.map(c => `"${c}" = ?`).join(', ')} WHERE id = ?`)
+    .bind(...columns.map(c => toDb(fields[c])), id);
+}
+
+async function updateRow(env, table, id, fields) {
+  const stmt = updateStmt(env, table, id, fields);
+  if (stmt) await stmt.run();
+}
+
+function insertStmt(env, table, fields) {
+  const available = tableColumns.get(table);
+  const columns = Object.keys(fields).filter(c => available.has(c) && fields[c] !== undefined);
+  return env.DB.prepare(`INSERT INTO ${table} (${columns.map(c => `"${c}"`).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
+    .bind(...columns.map(c => toDb(fields[c])));
 }
 
 async function insertRow(env, table, fields) {
-  const available = tableColumns.get(table);
-  const columns = Object.keys(fields).filter(c => available.has(c) && fields[c] !== undefined);
-  await env.DB.prepare(`INSERT INTO ${table} (${columns.map(c => `"${c}"`).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`)
-    .bind(...columns.map(c => toDb(fields[c]))).run();
+  await insertStmt(env, table, fields).run();
 }
 
-async function createNotification(env, { userId, title, message, type = 'general', link = '' }) {
-  await env.DB.prepare('INSERT INTO notifications (id, user_id, title, message, type, link, is_read, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
-    .bind('ntf_' + crypto.randomUUID(), userId, str(title, 120), str(message, 1000), str(type, 30) || 'general', safeLink(link), new Date().toISOString())
-    .run();
+function notificationStmt(env, { userId, title, message, type = 'general', link = '' }) {
+  return env.DB.prepare('INSERT INTO notifications (id, user_id, title, message, type, link, is_read, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
+    .bind('ntf_' + crypto.randomUUID(), userId, str(title, 120), str(message, 1000), str(type, 30) || 'general', safeLink(link), new Date().toISOString());
+}
+
+async function createNotification(env, notification) {
+  await notificationStmt(env, notification).run();
 }
 
 function normalizeOrder(row) {
@@ -893,9 +1130,19 @@ const route = (method, path, handler) => routes.push({ method, path, handler });
 
 route('GET', '/api/health', c => c.json({ ok: true, time: new Date().toISOString() }));
 
+/** Browser-facing headers for edge-cached public JSON (CORS is re-applied per request). */
+const publicJson = c => headers => {
+  for (const name of ['Access-Control-Allow-Origin', 'Access-Control-Allow-Methods', 'Access-Control-Allow-Headers', 'Access-Control-Max-Age']) headers.delete(name);
+  c.baseHeaders().forEach((value, key) => headers.set(key, value));
+  headers.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=300');
+};
+
 route('GET', '/api/settings', async c => {
-  const settings = await getSettings(c.env);
-  return c.json(settings, 200, { 'Cache-Control': 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' });
+  if (c.url.searchParams.has('fresh') || c.url.searchParams.has('adminFresh')) {
+    await ensureSchema(c.env);
+    return c.json(await getSettings(c.env));
+  }
+  return edgeCached(c, '/api/settings', async () => { await ensureSchema(c.env); return c.json(await getSettings(c.env)); }, publicJson(c));
 });
 
 route('PUT', '/api/settings', async c => {
@@ -934,6 +1181,7 @@ route('PUT', '/api/settings', async c => {
   const data = Object.fromEntries(allowed.map(k => [k, next[k]]));
   await c.env.DB.prepare("INSERT INTO settings (id, data) VALUES ('storefront', ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data")
     .bind(JSON.stringify(data)).run();
+  await purgeEdge(c);
   return c.json({ success: true, settings: data });
 });
 route('POST', '/api/settings', c => routes.find(r => r.method === 'PUT' && r.path === '/api/settings').handler(c));
@@ -1171,8 +1419,26 @@ function sanitizeProductInput(input, env = {}) {
 
 route('GET', '/api/products', async c => {
   const id = c.url.searchParams.get('id');
-  const user = await c.currentUser();
-  const includeHidden = user?.role === 'admin' && c.url.searchParams.get('all') === '1';
+  // Only the admin list needs the signed-in user; the public catalog is edge-cached.
+  const wantsAll = c.url.searchParams.get('all') === '1';
+  if (wantsAll) await ensureSchema(c.env);
+  const user = wantsAll ? await c.currentUser() : null;
+  const includeHidden = user?.role === 'admin' && wantsAll;
+  if (!includeHidden) {
+    return edgeCached(c, id ? `/api/products?id=${encodeURIComponent(id)}` : '/api/products', async () => {
+      await ensureSchema(c.env);
+      if (id) {
+        const row = await c.env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(id).first();
+        const product = row && normalizeProduct(row, c.env);
+        if (!product || product.status !== 'active') throw new HttpError(404, 'Product not found.');
+        return c.json(product);
+      }
+      const { results = [] } = await c.env.DB.prepare('SELECT * FROM products').all();
+      return c.json(results.map(row => normalizeProduct(row, c.env))
+        .filter(p => p.status === 'active' && !isLegacyProductId(p.id))
+        .sort((a, b) => a.displayOrder - b.displayOrder || String(b.createdAt || '').localeCompare(String(a.createdAt || ''))));
+    }, publicJson(c));
+  }
   if (id) {
     const row = await c.env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(id).first();
     const product = row && normalizeProduct(row, c.env);
@@ -1195,6 +1461,7 @@ route('POST', '/api/products', async c => {
   const now = new Date().toISOString();
   const id = /^[\w-]{3,80}$/.test(input.id || '') ? input.id : 'prod_' + crypto.randomUUID().slice(0, 12);
   await insertRow(c.env, 'products', { id, status: 'active', displayOrder: 0, ...product, createdAt: now, updatedAt: now });
+  await purgeEdge(c);
   return c.json({ success: true, id }, 201);
 });
 
@@ -1206,6 +1473,7 @@ route('PUT', '/api/products', async c => {
   const exists = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(id).first();
   if (!exists) throw new HttpError(404, 'Product not found.');
   await updateRow(c.env, 'products', id, { ...sanitizeProductInput(input, c.env), updatedAt: new Date().toISOString() });
+  await purgeEdge(c);
   return c.json({ success: true, id });
 });
 
@@ -1214,6 +1482,7 @@ route('DELETE', '/api/products', async c => {
   const id = c.url.searchParams.get('id');
   if (!id) throw new HttpError(400, 'Product id is required.');
   await c.env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id).run();
+  await purgeEdge(c);
   return c.json({ success: true });
 });
 
@@ -1244,6 +1513,7 @@ route('POST', '/api/admin/products/bulk', async c => {
     } else throw new HttpError(400, 'Unknown bulk action.');
     if (fields) await updateRow(c.env, 'products', id, { ...fields, salePrice: null, regularPrice: null, onSale: null, updatedAt: now });
   }
+  await purgeEdge(c);
   return c.json({ success: true });
 });
 
@@ -1259,13 +1529,21 @@ function sanitizeBanner(input) {
 }
 
 route('GET', '/api/banners', async c => {
-  const user = await c.currentUser();
-  const all = user?.role === 'admin' && c.url.searchParams.get('all') === '1';
-  const { results = [] } = await c.env.DB.prepare('SELECT * FROM banners').all();
-  const banners = results.map(b => ({ ...b, active: b.active === null || b.active === undefined ? true : Boolean(num(b.active, 1)), displayOrder: num(b.displayOrder) }))
-    .filter(b => all || (b.active && b.imageUrl))
-    .sort((a, b) => a.displayOrder - b.displayOrder);
-  return c.json(banners, 200, { 'Cache-Control': all ? 'no-store' : 'public, max-age=60, s-maxage=300, stale-while-revalidate=600' });
+  const wantsAll = c.url.searchParams.get('all') === '1';
+  if (wantsAll) await ensureSchema(c.env);
+  const user = wantsAll ? await c.currentUser() : null;
+  const all = user?.role === 'admin' && wantsAll;
+  const load = async () => {
+    await ensureSchema(c.env);
+    const { results = [] } = await c.env.DB.prepare('SELECT * FROM banners').all();
+    return results.map(b => ({ ...b, active: b.active === null || b.active === undefined ? true : Boolean(num(b.active, 1)), displayOrder: num(b.displayOrder) }))
+      .filter(b => all || (b.active && b.imageUrl))
+      // Public URLs match the server-rendered hero exactly, so the image is not downloaded twice.
+      .map(b => (all ? b : { ...b, imageUrl: publicImageUrl(b.imageUrl, c.env) }))
+      .sort((a, b) => a.displayOrder - b.displayOrder);
+  };
+  if (all) return c.json(await load(), 200, { 'Cache-Control': 'no-store' });
+  return edgeCached(c, '/api/banners', async () => c.json(await load()), publicJson(c));
 });
 
 route('POST', '/api/banners', async c => {
@@ -1274,6 +1552,7 @@ route('POST', '/api/banners', async c => {
   if (!banner.imageUrl) throw new HttpError(400, 'Banner image is required.');
   const id = 'bnr_' + crypto.randomUUID().slice(0, 12);
   await insertRow(c.env, 'banners', { id, ...banner });
+  await purgeEdge(c);
   return c.json({ success: true, id }, 201);
 });
 
@@ -1285,6 +1564,7 @@ route('PUT', '/api/banners', async c => {
   const existing = await c.env.DB.prepare('SELECT * FROM banners WHERE id = ?').bind(id).first();
   if (!existing) throw new HttpError(404, 'Banner not found.');
   await updateRow(c.env, 'banners', id, sanitizeBanner({ ...existing, ...input }));
+  await purgeEdge(c);
   return c.json({ success: true });
 });
 
@@ -1293,6 +1573,7 @@ route('DELETE', '/api/banners', async c => {
   const id = c.url.searchParams.get('id');
   if (!id) throw new HttpError(400, 'Banner id is required.');
   await c.env.DB.prepare('DELETE FROM banners WHERE id = ?').bind(id).run();
+  await purgeEdge(c);
   return c.json({ success: true });
 });
 
@@ -1305,19 +1586,22 @@ route('DELETE', '/api/banners', async c => {
 async function priceCart(env, rawItems, zone) {
   if (!Array.isArray(rawItems) || !rawItems.length) throw new HttpError(400, 'Your cart is empty.');
   if (rawItems.length > 30) throw new HttpError(400, 'Too many items in one order.');
-  const settings = await getSettings(env);
+  const ids = [...new Set(rawItems.map(raw => String(raw?.id ?? '')).filter(Boolean))];
+  const [settings, rows] = await Promise.all([
+    getSettings(env),
+    ids.length
+      ? env.DB.prepare(`SELECT * FROM products WHERE id IN (${ids.map(() => '?').join(', ')})`).bind(...ids).all().then(r => r.results || [])
+      : Promise.resolve([]),
+  ]);
   const maxQty = Math.max(1, num(settings.maxQtyPerItem, 10));
-  const products = new Map();
+  const products = new Map(ids.map(id => [id, null]));
+  for (const row of rows) products.set(String(row.id), normalizeProduct(row, env));
   const items = [];
   const problems = [];
   for (const raw of rawItems) {
     const id = String(raw?.id ?? '');
     const qty = Math.floor(num(raw?.qty, 0));
     if (!id || qty < 1) continue;
-    if (!products.has(id)) {
-      const row = await env.DB.prepare('SELECT * FROM products WHERE id = ? LIMIT 1').bind(id).first();
-      products.set(id, row ? normalizeProduct(row, env) : null);
-    }
     const product = products.get(id);
     if (!product || product.status !== 'active') { problems.push({ id, reason: 'unavailable' }); continue; }
     const size = product.sizes.includes(String(raw.size)) ? String(raw.size) : product.sizes.length === 1 ? product.sizes[0] : null;
@@ -1378,7 +1662,13 @@ route('POST', '/api/orders', async c => {
   if (input.acceptPolicy !== true) throw new HttpError(400, 'Please accept the delivery & return policy.');
 
   let priced;
-  try { priced = await priceCart(c.env, input.items, zone); } catch (error) {
+  let admin;
+  try {
+    [priced, admin] = await Promise.all([
+      priceCart(c.env, input.items, zone),
+      c.env.DB.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").first(),
+    ]);
+  } catch (error) {
     if (error.details) return c.json({ error: error.message, problems: error.details }, 409);
     throw error;
   }
@@ -1394,14 +1684,14 @@ route('POST', '/api/orders', async c => {
     createdAt: now.toISOString(),
   };
 
-  await insertRow(c.env, 'orders', {
+  const writes = [insertStmt(c.env, 'orders', {
     id: order.id, ...(tableColumns.get('orders').has('order_id') ? { order_id: order.id } : {}),
     user_id: order.userId, user_email: order.userEmail, customer_name: name, customer_phone: phone,
     delivery_address: address, delivery_zone: order.deliveryZone, delivery_fee: order.deliveryFee,
     items: order.items, subtotal: order.subtotal, discount: order.discount, total_amount: order.totalAmount,
     status: 'Pending', payment_method: order.paymentMethod, note, channel,
     created_at: order.createdAt, updated_at: order.createdAt,
-  });
+  })];
 
   // Reserve stock.
   const touched = new Map();
@@ -1409,19 +1699,21 @@ route('POST', '/api/orders', async c => {
     const product = priced.products.get(item.id);
     touched.set(item.id, { ...(touched.get(item.id) || {}), ...adjustStock(product, item.size, item.color, -item.qty) });
   }
-  for (const [id, fields] of touched) await updateRow(c.env, 'products', id, fields);
+  for (const [id, fields] of touched) { const stmt = updateStmt(c.env, 'products', id, fields); if (stmt) writes.push(stmt); }
 
   if (user) {
-    await createNotification(c.env, { userId: user.id, title: 'Order received',
+    writes.push(notificationStmt(c.env, { userId: user.id, title: 'Order received',
       message: `Your order #${order.id} has been received and is under review. We will call you to confirm.`,
-      type: 'order', link: `/order?id=${encodeURIComponent(order.id)}` });
-    await c.env.DB.prepare('DELETE FROM user_carts WHERE user_id = ?').bind(user.id).run();
+      type: 'order', link: `/order?id=${encodeURIComponent(order.id)}` }));
+    writes.push(c.env.DB.prepare('DELETE FROM user_carts WHERE user_id = ?').bind(user.id));
   }
-  const admin = await c.env.DB.prepare("SELECT id FROM users WHERE role = 'admin' LIMIT 1").first();
   if (admin) {
-    await createNotification(c.env, { userId: admin.id, title: 'New order', message: `${name} placed #${order.id} — ৳${order.totalAmount}`,
-      type: 'order', link: '/admin#orders' });
+    writes.push(notificationStmt(c.env, { userId: admin.id, title: channel === 'whatsapp' ? 'New WhatsApp order' : 'New order',
+      message: `${name} placed #${order.id} — ৳${order.totalAmount}`, type: 'order', link: '/admin#orders' }));
   }
+  // v3: order row, stock and notifications are written atomically in one round trip.
+  await c.env.DB.batch(writes);
+  c.background(purgeEdge(c));
 
   const origin = c.env.PUBLIC_ORIGIN || c.url.origin;
   c.background(sendTelegram(c.env, orderTelegramMessage(order, origin)));
@@ -1494,6 +1786,7 @@ async function setOrderStatus(c, id, status) {
     }
   }
   await updateRow(c.env, 'orders', id, { status, updated_at: new Date().toISOString() });
+  if (restoring || retaking) c.background(purgeEdge(c));
   const [title, message] = STATUS_COPY[status];
   if (order.userId) {
     await createNotification(c.env, { userId: order.userId, title, message: message(id), type: 'order', link: `/order?id=${encodeURIComponent(id)}` });
@@ -1634,7 +1927,7 @@ route('POST', '/api/admin/upload', async c => {
 
 // ---- Analytics relay ------------------------------------------------------
 
-const BROWSER_EVENTS = new Set(['PageView', 'ViewContent', 'AddToCart', 'AddToWishlist', 'InitiateCheckout', 'Search', 'Contact']);
+const BROWSER_EVENTS = new Set(['PageView', 'ViewContent', 'AddToCart', 'AddToWishlist', 'InitiateCheckout', 'Search', 'Contact', 'CompleteRegistration', 'Lead']);
 route('POST', '/api/track', async c => {
   await c.rateLimit('track-event', 60, 60);
   const input = await c.body();
@@ -1659,15 +1952,10 @@ export default {
 
     if (url.pathname === '/sitemap.xml' && (request.method === 'GET' || request.method === 'HEAD')) {
       try {
-        await ensureSchema(env);
-        const body = await productSitemap(request, env);
-        return new Response(request.method === 'HEAD' ? null : body, {
-          status: 200,
-          headers: {
-            'Content-Type': 'application/xml; charset=utf-8',
-            'Cache-Control': 'public, max-age=300, s-maxage=900, stale-while-revalidate=3600',
-          },
-        });
+        return await edgeCached(c, '/sitemap.xml', async () => {
+          await ensureSchema(env);
+          return new Response(await productSitemap(request, env), { status: 200, headers: { 'Content-Type': 'application/xml; charset=utf-8' } });
+        }, headers => headers.set('Cache-Control', 'public, max-age=300'));
       } catch (error) {
         console.error('Sitemap generation failed', error?.stack || error);
         return new Response('Sitemap unavailable', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -1687,10 +1975,8 @@ export default {
 
     if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) {
       try {
-        const response = await homeHtml(request, env);
-        if (response) return request.method === 'HEAD'
-          ? new Response(null, { status: response.status, headers: response.headers })
-          : response;
+        const response = await edgeCached(c, '/home', () => homeHtml(request, env), applyHtmlPolicy);
+        if (response) return response;
       } catch (error) {
         console.error('Home rendering failed', error?.stack || error);
       }
@@ -1722,10 +2008,9 @@ export default {
     }
     if ((url.pathname === '/product' || url.pathname === '/product/') && url.searchParams.has('id')) {
       try {
-        const response = await productHtml(request, env);
-        if (response) return request.method === 'HEAD'
-          ? new Response(null, { status: response.status, headers: response.headers })
-          : response;
+        const id = url.searchParams.get('id') || '';
+        const response = await edgeCached(c, `/product?id=${encodeURIComponent(id)}`, () => productHtml(request, env), applyHtmlPolicy);
+        if (response) return response;
       } catch (error) {
         console.error('Product metadata generation failed', error?.stack || error);
         return new Response('Product temporarily unavailable', {
@@ -1735,9 +2020,10 @@ export default {
       }
     }
 
-    if (url.pathname === '/shop' || url.pathname === '/shop/') {
+    if ((url.pathname === '/shop' || url.pathname === '/shop/') && (request.method === 'GET' || request.method === 'HEAD')) {
       try {
-        const response = await shopHtml(request, env);
+        const categories = shopCategories(url);
+        const response = await edgeCached(c, categories.length ? `/shop?cat=${encodeURIComponent(categories.join(','))}` : '/shop', () => shopHtml(request, env), applyHtmlPolicy);
         if (response) return response;
       } catch (error) {
         console.error('Shop rendering failed', error?.stack || error);
@@ -1770,8 +2056,11 @@ export default {
       if (request.method !== 'GET' && origin && origin !== url.origin && ![env.PUBLIC_ORIGIN, url.origin].filter(Boolean).includes(origin)) {
         throw new HttpError(403, 'Cross-origin request blocked.');
       }
-      await ensureSchema(env);
       const path = url.pathname.replace(/\/+$/, '');
+      // Public catalog reads are served from the edge cache; their handlers run
+      // the schema check themselves only when they actually query D1.
+      const edgeRead = (request.method === 'GET' || request.method === 'HEAD') && ['/api/products', '/api/settings', '/api/banners'].includes(path);
+      if (!edgeRead) await ensureSchema(env);
       const match = routes.find(r => r.path === path && (r.method === request.method || (r.method === 'GET' && request.method === 'HEAD')));
       if (!match) {
         const known = routes.some(r => r.path === path);
