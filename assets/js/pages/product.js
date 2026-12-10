@@ -26,7 +26,7 @@ extend({
     pdpWhatsapp: 'Order on WhatsApp', pdpInStock: 'In stock', pdpOut: 'Out of stock', pdpOutSel: 'This combination is sold out',
     pdpSavePct: 'Save {n}%', pdpZoom: 'Tap to zoom', pdpImage: 'Image {n} of {m}', pdpNotFound: 'We could not find that piece',
     pdpNotFoundText: 'It may have sold out or moved. Browse the collection instead.', pdpMaxQty: 'Only {n} available',
-    pdpWaMsg: 'Hi Mohor! I would like to order:', relEyebrow: 'Recommended', relHeading: 'Curated for you',
+    pdpWaMsg: 'Hi Mohor! I would like to order:', relEyebrow: 'Recommended', relHeading: 'Related products',
     pdpPrev: 'Previous image', pdpNext: 'Next image', pdpZoomIn: 'Zoom in', pdpZoomOut: 'Zoom out',
   },
   bn: {
@@ -39,7 +39,7 @@ extend({
     pdpWhatsapp: 'হোয়াটসঅ্যাপে অর্ডার', pdpInStock: 'স্টকে আছে', pdpOut: 'স্টক শেষ', pdpOutSel: 'এই রং/সাইজ স্টকে নেই',
     pdpSavePct: '{n}% সাশ্রয়', pdpZoom: 'বড় করে দেখুন', pdpImage: '{m}টির মধ্যে {n} নং ছবি', pdpNotFound: 'পণ্যটি খুঁজে পাওয়া যায়নি',
     pdpNotFoundText: 'হয়তো বিক্রি হয়ে গেছে বা সরানো হয়েছে। কালেকশন দেখুন।', pdpMaxQty: 'মাত্র {n}টি আছে',
-    pdpWaMsg: 'হ্যালো মোহর! আমি অর্ডার করতে চাই:', relEyebrow: 'আপনার জন্য', relHeading: 'বাছাই করা আরও কিছু',
+    pdpWaMsg: 'হ্যালো মোহর! আমি অর্ডার করতে চাই:', relEyebrow: 'আপনার জন্য', relHeading: 'সম্পর্কিত পণ্য',
     pdpPrev: 'আগের ছবি', pdpNext: 'পরের ছবি', pdpZoomIn: 'বড় করুন', pdpZoomOut: 'ছোট করুন',
   },
 });
@@ -163,7 +163,7 @@ function infoMarkup() {
       <div class="pdp-cta" id="pdp-cta">${ctaMarkup()}</div>
       <a class="btn btn-wa btn-block" id="pdp-wa" href="${waLink()}" target="_blank" rel="noopener" data-contact>${icon('whatsapp', 20)}<span>${t('pdpWhatsapp')}</span></a>
       <div class="faq pdp-acc">
-        ${desc ? html`<details open><summary>${t('pdpDescription')} ${icon('chevronDown', 18)}</summary>${desc.split(/\n{2,}|\n/).map(p => html`<p>${p}</p>`)}</details>` : ''}
+        ${desc ? html`<details><summary>${t('pdpDescription')} ${icon('chevronDown', 18)}</summary>${desc.split(/\n{2,}|\n/).map(p => html`<p>${p}</p>`)}</details>` : ''}
         ${sections.filter(([, items]) => items.length).map(([key, items]) => html`<details><summary>${t(key)} ${icon('chevronDown', 18)}</summary><ul class="pdp-list">${items.map(i => html`<li>${i}</li>`)}</ul></details>`)}
         <details><summary>${t('pdpDelivery')} ${icon('chevronDown', 18)}</summary>
           <ul class="pdp-list pdp-delivery">
