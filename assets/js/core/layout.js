@@ -1,5 +1,5 @@
 // Shared chrome injected into every storefront page: announcement bar,
-// header, menu, search, bag drawer, support sheet and footer.
+// header, menu, search, bag drawer, support sheet, bottom tab bar and footer.
 // Pages contain <div id="app-header"></div> … <div id="app-footer"></div>
 // and call `boot({ page: 'home' })` from their module.
 // v3: the chrome renders immediately from cached settings — it no longer waits
@@ -86,6 +86,18 @@ const header = () => html`
       </div>
     </div>
   </header>`;
+
+const tabbar = page => {
+  const tab = (href, name, key, pageKey, extra = '') => html`<a href="${href}" class="tab" ${page === pageKey ? raw('aria-current="page"') : ''}>
+    <span class="tab-icon">${icon(name, 22)}${raw(extra)}</span><span class="tab-label">${t(key)}</span></a>`;
+  return html`<nav class="tabbar" aria-label="Quick">
+    ${tab('/', 'home', 'navHome', 'home')}
+    ${tab('/shop', 'grid', 'navShop', 'shop')}
+    ${tab('/wishlist', 'heart', 'navWishlist', 'wishlist', '<span class="dot-count" data-wish-count hidden></span>')}
+    <button class="tab" type="button" data-open="bag"><span class="tab-icon">${icon('bag', 22)}<span class="dot-count" data-bag-count hidden></span></span><span class="tab-label">${t('navCart')}</span></button>
+    ${tab('/account', 'user', 'navAccount', 'account')}
+  </nav>`;
+};
 
 const footer = () => {
   const fees = deliveryFees();
@@ -362,7 +374,7 @@ export function boot({ page, chrome = true }) {
   document.documentElement.classList.add('js');
   const drawChrome = () => {
     mount(document.getElementById('app-header'), header());
-    mount(document.getElementById('app-footer'), footer());
+    mount(document.getElementById('app-footer'), html`${footer()}${tabbar(page)}`);
     ['menu-sheet', 'support-sheet'].forEach(id => document.getElementById(id)?.remove());
     announcement();
     updateCounts();

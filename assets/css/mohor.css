@@ -63,7 +63,7 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --header-h: 72px;
   --announce-h: 36px;
-  --tabbar-h: 0px;
+  --tabbar-h: 64px;
   --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: light;
 }
@@ -95,7 +95,7 @@ html.has-sheet { overflow: hidden; }
 body {
   margin: 0; min-height: 100dvh; background: var(--paper); color: var(--ink);
   font: 400 var(--text-md)/1.6 var(--font-body); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility;
-  padding-bottom: 0;
+  padding-bottom: calc(var(--tabbar-h) + var(--safe-b));
   -webkit-tap-highlight-color: transparent;
 }
 @media (min-width: 900px) { body { padding-bottom: 0; } }
@@ -282,6 +282,30 @@ fieldset.field { border: 0; padding: 0; margin: 0; min-width: 0; }
   .logo-img { height: 44px; }
 }
 @media (max-width: 360px) { .logo-img { height: 33px; } }
+
+/* Five-item mobile navigation, retained beneath the refreshed storefront. */
+.tabbar {
+  position: fixed; inset: auto 0 0; z-index: 45;
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr));
+  height: calc(var(--tabbar-h) + var(--safe-b)); padding-bottom: var(--safe-b);
+  background: color-mix(in srgb, var(--card) 96%, transparent);
+  backdrop-filter: blur(18px) saturate(1.3); -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  border-top: 1px solid var(--line);
+}
+.tab {
+  position: relative; display: grid; place-items: center; align-content: center; gap: 5px;
+  min-width: 0; color: var(--muted); font: 400 12px/1.1 var(--font-body);
+  letter-spacing: 0.02em; transition: color 0.2s;
+}
+.tab-icon { position: relative; }
+.tab-icon .dot-count { top: -6px; right: -10px; }
+.tab[aria-current='page'] { color: var(--ink); }
+.tab[aria-current='page']::before {
+  content: ''; position: absolute; top: 0; left: 32%; right: 32%; height: 2px; background: var(--ink);
+}
+.tab[aria-current='page'] .tab-label { font-weight: 600; }
+@media (min-width: 900px) { .tabbar { display: none; } }
+:lang(bn) .tab { letter-spacing: 0; font-size: 11px; }
 
 /* ---- Footer -------------------------------------------------------------- */
 
