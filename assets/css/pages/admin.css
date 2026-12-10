@@ -1,5 +1,5 @@
 /* MOHOR admin studio — uses mohor.css tokens only. */
-.admin-body { --tabbar-h: 64px; background: var(--paper); }
+.admin-body { background: var(--paper); }
 .admin-loading { display: flex; gap: var(--s2); align-items: center; justify-content: center; min-height: 60vh; color: var(--muted); }
 
 /* Sign-in */

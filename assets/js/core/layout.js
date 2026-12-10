@@ -1,12 +1,12 @@
 // Shared chrome injected into every storefront page: announcement bar,
-// header, menu, search, bag drawer, support sheet and footer.
+// header, menu, search, bag drawer, support sheet, bottom tab bar, footer.
 // Pages contain <div id="app-header"></div> … <div id="app-footer"></div>
 // and call `boot({ page: 'home' })` from their module.
 // v3: the chrome renders immediately from cached settings — it no longer waits
 // for /api/settings and /api/auth/me, which used to delay every page.
 
 import { html, mount, raw, on, safeUrl, debounce, $ } from './dom.js';
-import { t, applyTranslations, toggleLang, onLangChange } from './i18n.js';
+import { t, applyTranslations, toggleLang, onLangChange, getLang } from './i18n.js';
 import { money } from './format.js';
 import { icon, sheet, toast, emptyState } from './ui.js';
 import { initAuth, session } from './auth.js';
@@ -26,23 +26,6 @@ const NAV = [
   { href: '/policy', key: 'navPolicy', page: 'policy' },
 ];
 
-const MENU_COLLECTIONS = [
-  { href: '/shop?sort=newest', key: 'latestArrivals' },
-  { key: 'summerCollections', query: 'summer', category: 'summer' },
-  { key: 'winterCollection', query: 'winter', category: 'winter' },
-  { key: 'formals', query: 'formal', category: 'formal' },
-  { key: 'readyToWear', query: 'ready', category: 'ready' },
-  { key: 'bridals', query: 'bridal', category: 'bridal' },
-];
-
-const collectionHref = item => {
-  if (item.href) return item.href;
-  const category = CATEGORIES.find(c => `${c.key} ${c.label()}`.toLowerCase().includes(item.category));
-  return category
-    ? `/shop?cat=${encodeURIComponent(category.key)}`
-    : `/shop?q=${encodeURIComponent(item.query)}`;
-};
-
 // ---- Theme ----------------------------------------------------------------
 
 const THEME_KEY = 'mohor:theme';
@@ -51,7 +34,7 @@ export function applyTheme(theme = storedTheme()) {
   const value = theme === 'dark' || theme === 'light' ? theme : '';
   if (value) document.documentElement.dataset.theme = value; else delete document.documentElement.dataset.theme;
   const dark = value ? value === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#151515' : '#ffffff');
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#16110f' : '#faf6f0');
 }
 function toggleTheme() {
   const dark = document.documentElement.dataset.theme
@@ -69,23 +52,37 @@ const logo = () => html`<a class="logo" href="/" aria-label="${t('brand')} — $
   <img class="logo-img logo-light" src="/assets/logo-ink.png" alt="" width="132" height="40">
   <img class="logo-img logo-dark" src="/assets/logo-white.png" alt="" width="132" height="40"></a>`;
 
-const header = () => html`
+const header = page => html`
   <a class="skip" href="#main">${t('skipToContent')}</a>
   <div class="announce" id="announce" hidden></div>
   <header class="site-header" id="site-header">
     <div class="wrap header-row">
-      <div class="header-left">
-        <button class="icon-btn header-menu" type="button" data-open="menu" aria-label="${t('navMenu')}">${icon('menu')}</button>
-        <button class="icon-btn" type="button" data-open="search" aria-label="${t('navSearch')}">${icon('search')}</button>
-      </div>
+      <button class="icon-btn header-menu" type="button" data-open="menu" aria-label="${t('navMenu')}">${icon('menu')}</button>
       ${logo()}
+      <nav class="header-nav" aria-label="Primary">
+        ${NAV.map(n => html`<a href="${n.href}" ${n.page === page ? raw('aria-current="page"') : ''}>${t(n.key)}</a>`)}
+      </nav>
       <div class="header-actions">
-        <a class="icon-btn" href="/wishlist" aria-label="${t('navWishlist')}">${icon('heart')}<span class="dot-count" data-wish-count hidden></span></a>
+        <button class="icon-btn" type="button" data-open="search" aria-label="${t('navSearch')}">${icon('search')}</button>
+        <button class="icon-btn hide-sm" type="button" data-lang aria-label="Language"><span class="lang-chip">${getLang() === 'en' ? 'বাং' : 'EN'}</span></button>
+        <a class="icon-btn hide-sm" href="/wishlist" aria-label="${t('navWishlist')}">${icon('heart')}<span class="dot-count" data-wish-count hidden></span></a>
         <a class="icon-btn hide-sm" href="/account" aria-label="${t('navAccount')}">${icon('user')}</a>
         <button class="icon-btn" type="button" data-open="bag" aria-label="${t('navCart')}">${icon('bag')}<span class="dot-count" data-bag-count hidden></span></button>
       </div>
     </div>
   </header>`;
+
+const tabbar = page => {
+  const tab = (href, name, key, pageKey, extra = '') => html`<a href="${href}" class="tab" ${page === pageKey ? raw('aria-current="page"') : ''}>
+    <span class="tab-icon">${icon(name, 22)}${raw(extra)}</span><span class="tab-label">${t(key)}</span></a>`;
+  return html`<nav class="tabbar" aria-label="Quick">
+    ${tab('/', 'home', 'navHome', 'home')}
+    ${tab('/shop', 'grid', 'navShop', 'shop')}
+    ${tab('/wishlist', 'heart', 'navWishlist', 'wishlist', '<span class="dot-count" data-wish-count hidden></span>')}
+    <button class="tab" type="button" data-open="bag"><span class="tab-icon">${icon('bag', 22)}<span class="dot-count" data-bag-count hidden></span></span><span class="tab-label">${t('navCart')}</span></button>
+    ${tab('/account', 'user', 'navAccount', 'account')}
+  </nav>`;
+};
 
 const footer = () => {
   const fees = deliveryFees();
@@ -137,16 +134,12 @@ const footer = () => {
 function menuSheet(page) {
   const user = session.get();
   return sheet({
-    id: 'menu-sheet', side: 'left', className: 'menu-sheet', title: t('navMenu'),
+    id: 'menu-sheet', side: 'left', title: t('navMenu'),
     body: html`
       <nav class="menu-nav" aria-label="Menu">
         ${NAV.map(n => html`<a href="${n.href}" ${n.page === page ? raw('aria-current="page"') : ''}>${t(n.key)}${icon('chevronRight', 18)}</a>`)}
         <a href="/wishlist">${t('navWishlist')}${icon('chevronRight', 18)}</a>
         <a href="/orders">${t('navOrders')}${icon('chevronRight', 18)}</a>
-      </nav>
-      <p class="menu-label">${t('menuCollections')}</p>
-      <nav class="menu-nav menu-collections" aria-label="${t('menuCollections')}">
-        ${MENU_COLLECTIONS.map(item => html`<a href="${collectionHref(item)}">${t(item.key)}${icon('chevronRight', 18)}</a>`)}
       </nav>
       <p class="menu-label">${t('footerShop')}</p>
       <div class="chip-row chip-wrap">${CATEGORIES.map(c => html`<a class="chip" href="/shop?cat=${encodeURIComponent(c.key)}">${c.label()}</a>`)}</div>
@@ -156,7 +149,7 @@ function menuSheet(page) {
       </div>
       <button class="menu-help" type="button" data-open="support">${icon('chat', 20)}<span><b>${t('supportTitle')}</b><small>${t('supportHours')}</small></span></button>`,
     footer: user
-      ? html`<a class="btn btn-primary btn-block" href="/account">${icon('user', 18)} ${t('navAccount')}</a>`
+      ? html`<a class="btn btn-ghost btn-block" href="/account">${icon('user', 18)} ${user.name || user.email}</a>`
       : html`<a class="btn btn-primary btn-block" href="/login">${t('signIn')}</a>`,
   });
 }
@@ -361,8 +354,8 @@ export function boot({ page, chrome = true }) {
   if (booted) return booted;
   document.documentElement.classList.add('js');
   const drawChrome = () => {
-    mount(document.getElementById('app-header'), header());
-    mount(document.getElementById('app-footer'), footer());
+    mount(document.getElementById('app-header'), header(page));
+    mount(document.getElementById('app-footer'), html`${footer()}${tabbar(page)}`);
     ['menu-sheet', 'support-sheet'].forEach(id => document.getElementById(id)?.remove());
     announcement();
     updateCounts();
