@@ -88,6 +88,77 @@
   .pdp-measure-list li { line-height: 1.4; }
 }
 
+/* Editorial storefront treatment for the product page. */
+.pdp-info { gap: var(--s5); }
+.pdp-info .crumbs { display: none; }
+.pdp-title {
+  font: 400 clamp(1.35rem, 1rem + 1vw, 1.75rem)/1.3 var(--font-body);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.pdp-price { color: var(--muted); letter-spacing: 0.14em; }
+.pdp-price .price-now { font: inherit; }
+.pdp-actions-mini .chip { border-radius: 0; background: transparent; }
+.pdp-cta { grid-template-columns: 1fr; gap: var(--s3); }
+.pdp-cta .btn {
+  min-height: 56px;
+  border-radius: 0;
+  text-transform: uppercase;
+  letter-spacing: 0.18em;
+}
+.pdp-cta [data-add] { border-color: var(--line-strong); }
+.pdp-cta [data-buy] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+#pdp-wa { border-radius: 0; }
+.pdp-acc { border-top: 1px solid var(--line); }
+.pdp-acc details { border-bottom-color: var(--line); }
+.pdp-acc summary {
+  min-height: 66px;
+  font: 400 var(--text-md)/1.2 var(--font-body);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+#related.section {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: clamp(48px, 7vw, 96px) var(--gutter);
+  background: var(--paper-2);
+}
+#related .section-head { justify-content: center; margin-bottom: var(--s6); }
+#related .section-head > div { justify-items: center; }
+#related-heading {
+  font: 400 clamp(1.25rem, 1rem + 1vw, 1.8rem)/1.25 var(--font-body);
+  letter-spacing: 0.2em;
+  text-align: center;
+  text-transform: uppercase;
+}
+#related-grid { max-width: 1440px; margin-inline: auto; }
+#related-grid .card-media { border-radius: 0; box-shadow: none; }
+#related-grid .card-info { text-align: center; }
+#related-grid .card-cat { display: none; }
+#related-grid .card-title {
+  font: 400 var(--text-sm)/1.4 var(--font-body);
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+#related-grid .card-row { justify-content: center; }
+#related-grid .card .price { color: var(--muted); letter-spacing: 0.12em; }
+
+@media (min-width: 900px) {
+  .pdp { grid-template-columns: minmax(0, 1.3fr) minmax(340px, 0.82fr); gap: clamp(40px, 5vw, 80px); }
+  .pdp-info { gap: var(--s5); padding-top: var(--s3); }
+  .pdp-title { font-size: clamp(1.35rem, 1rem + 0.75vw, 1.8rem); }
+  .pdp-cta { gap: var(--s3); }
+}
+@media (max-width: 899px) {
+  .pdp-info { padding-top: var(--s4); }
+  .pdp-title { font-size: 1.35rem; }
+  #related-grid { grid-auto-columns: 62%; gap: var(--s3); }
+}
+:lang(bn) .pdp-title,
+:lang(bn) #related-heading { letter-spacing: 0; text-transform: none; }
+
 /* Fullscreen zoom */
 .zoom-sheet .sheet-panel { height: 100dvh; max-height: none; border-radius: 0; padding: 0; background: var(--paper); display: grid; grid-template-rows: 1fr; }
 .zoom-sheet .sheet-body { padding: 0; height: 100%; display: grid; grid-template-rows: 1fr auto; }
