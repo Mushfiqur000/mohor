@@ -21,6 +21,7 @@ extend({
     osStep4: 'Something not right? Tell us within 24 hours of delivery for an exchange.',
     osView: 'View & track order', osShop: 'Continue shopping', osQuestions: 'Questions? We are here.', osCopyPhone: 'Copy number',
     osReceipt: 'Print / save your receipt', osReceiptTitle: 'MOHOR electronic receipt', osReceiptId: 'Order reference',
+    osReceiptCustomer: 'Customer name', osReceiptProducts: 'Products', osReceiptSize: 'Size', osReceiptStandard: 'Standard',
     osReceiptDate: 'Date received', osReceiptStatus: 'Current order status', osReceiptPayment: 'Payment method',
     osReceiptTotal: 'Order total', osReceiptVerify: 'Scan to verify this order', osReceiptReady: 'Your order receipt is ready. It includes only basic order details and a QR code to verify it with MOHOR.',
     osReceiptUnavailable: 'The receipt link is not ready yet. Please refresh the page and try again.',
@@ -41,6 +42,7 @@ extend({
     osStep4: 'কিছু ঠিক না থাকলে ডেলিভারির ২৪ ঘণ্টার মধ্যে এক্সচেঞ্জের জন্য জানান।',
     osView: 'অর্ডার দেখুন ও ট্র্যাক করুন', osShop: 'কেনাকাটা চালিয়ে যান', osQuestions: 'প্রশ্ন আছে? আমরা আছি।', osCopyPhone: 'নম্বর কপি',
     osReceipt: 'রসিদ প্রিন্ট / সেভ করুন', osReceiptTitle: 'MOHOR ইলেকট্রনিক রসিদ', osReceiptId: 'অর্ডার রেফারেন্স',
+    osReceiptCustomer: 'ক্রেতার নাম', osReceiptProducts: 'পণ্য', osReceiptSize: 'সাইজ', osReceiptStandard: 'স্ট্যান্ডার্ড',
     osReceiptDate: 'অর্ডারের তারিখ', osReceiptStatus: 'বর্তমান অর্ডারের অবস্থা', osReceiptPayment: 'পেমেন্ট পদ্ধতি',
     osReceiptTotal: 'অর্ডারের মোট', osReceiptVerify: 'অর্ডার যাচাই করতে স্ক্যান করুন', osReceiptReady: 'আপনার অর্ডারের রসিদ প্রস্তুত। এতে শুধু অর্ডারের প্রাথমিক তথ্য ও MOHOR-এ যাচাই করার QR কোড রয়েছে।',
     osReceiptUnavailable: 'রসিদের লিংক এখনও প্রস্তুত নয়। পৃষ্ঠাটি রিফ্রেশ করে আবার চেষ্টা করুন।',
@@ -82,11 +84,13 @@ function printReceipt() {
   const qr = qrSvgData(order.invoiceVerificationUrl);
   const isCod = /^(cash on delivery|cod)$/i.test(String(order.paymentMethod || '').trim());
   const receipt = html`<!doctype html><html lang="${getLang()}"><head><meta charset="utf-8"><title>${t('osReceiptTitle')} #${order.id}</title><style>
-    body{font:15px/1.6 Georgia,serif;color:#1f1915;margin:36px}.receipt{position:relative;max-width:680px;margin:auto}.watermark{position:fixed;inset:0;display:grid;place-items:center;z-index:0;pointer-events:none;color:rgba(107,30,46,.07);font:700 92px/1 Arial,sans-serif;letter-spacing:.2em;transform:rotate(-30deg)}.receipt>*{position:relative;z-index:1}.brand{font-size:25px;letter-spacing:.2em;color:#6b1e2e}.top{display:flex;justify-content:space-between;gap:24px;padding-bottom:16px;border-bottom:2px solid #6b1e2e}.meta{text-align:right}.muted{color:#84776c;font-size:13px}h1{font-size:26px;font-weight:400;margin:28px 0 8px}dl{display:grid;grid-template-columns:1fr auto;gap:12px;margin:24px 0;padding:20px 0;border-block:1px solid #e6dccf}dt{color:#84776c}dd{margin:0;text-align:right;font-weight:600}.total{font-size:18px}.verify{display:flex;align-items:center;gap:18px;padding-top:18px;border-top:1px solid #e6dccf}.verify img{width:128px;height:128px}.verify p{margin:0}.footer{margin-top:24px;padding-top:12px;border-top:1px solid #e6dccf;text-align:center;color:#84776c;font-size:12px}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+    body{font:15px/1.6 Georgia,serif;color:#1f1915;margin:36px}.receipt{position:relative;max-width:680px;margin:auto}.watermark{position:fixed;inset:0;display:grid;place-items:center;z-index:0;pointer-events:none;color:rgba(107,30,46,.07);font:700 92px/1 Arial,sans-serif;letter-spacing:.2em;transform:rotate(-30deg)}.receipt>*{position:relative;z-index:1}.brand{font-size:25px;letter-spacing:.2em;color:#6b1e2e}.top{display:flex;justify-content:space-between;gap:24px;padding-bottom:16px;border-bottom:2px solid #6b1e2e}.meta{text-align:right}.muted{color:#84776c;font-size:13px}h1{font-size:26px;font-weight:400;margin:28px 0 8px}dl{display:grid;grid-template-columns:1fr auto;gap:12px;margin:24px 0;padding:20px 0;border-block:1px solid #e6dccf}dt{color:#84776c}dd{margin:0;text-align:right;font-weight:600}.products{display:grid;gap:8px;max-width:70%;overflow-wrap:anywhere}.products span{display:grid;gap:2px}.products small{color:#84776c;font-weight:400}.total{font-size:18px}.verify{display:flex;align-items:center;gap:18px;padding-top:18px;border-top:1px solid #e6dccf}.verify img{width:128px;height:128px}.verify p{margin:0}.footer{margin-top:24px;padding-top:12px;border-top:1px solid #e6dccf;text-align:center;color:#84776c;font-size:12px}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
   </style></head><body><div class="watermark" aria-hidden="true">MOHOR</div><main class="receipt">
     <header class="top"><div><div class="brand">MOHOR</div><div class="muted">Sylhet, Bangladesh</div></div><div class="meta"><strong>${t('osReceiptTitle')}</strong><br><span class="muted">#${order.id}</span></div></header>
     <h1>${t('osReceiptTitle')}</h1><p class="muted">${t('osReceiptReady')}</p>
-    <dl><dt>${t('osReceiptId')}</dt><dd>#${order.id}</dd><dt>${t('osReceiptDate')}</dt><dd>${dateTime(order.createdAt)}</dd>
+    <dl><dt>${t('osReceiptCustomer')}</dt><dd>${order.customerName || '—'}</dd>
+      <dt>${t('osReceiptProducts')}</dt><dd class="products">${(order.items || []).map(item => html`<span><strong>${itemTitle(item)}</strong><small>${t('osReceiptSize')}: ${item.size && item.size !== 'Standard' ? item.size : t('osReceiptStandard')}</small></span>`)}</dd>
+      <dt>${t('osReceiptId')}</dt><dd>#${order.id}</dd><dt>${t('osReceiptDate')}</dt><dd>${dateTime(order.createdAt)}</dd>
       <dt>${t('osReceiptStatus')}</dt><dd>${order.status || 'Pending'}</dd><dt>${t('osReceiptPayment')}</dt><dd>${order.paymentMethod || 'Cash on Delivery'}</dd>
       <dt class="total">${t('osReceiptTotal')}</dt><dd class="total">${money(order.totalAmount)}</dd></dl>
     <p class="muted">${isCod ? t('osReceiptCodNote') : t('osReceiptNote')}</p>

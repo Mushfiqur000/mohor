@@ -1804,17 +1804,24 @@ route('GET', '/api/orders/verify', async c => {
   if (!valid) return c.json({ verified: false }, 200, privateHeaders);
 
   const row = await c.env.DB.prepare(
-    'SELECT id, created_at, status, payment_method, total_amount FROM orders WHERE id = ? LIMIT 1',
+    'SELECT id, created_at, status, payment_method, total_amount, customer_name, items FROM orders WHERE id = ? LIMIT 1',
   ).bind(id).first();
   if (!row) return c.json({ verified: false }, 200, privateHeaders);
+  const order = normalizeOrder(row);
   return c.json({
     verified: true,
     invoice: {
-      id: row.id,
-      createdAt: row.created_at,
-      status: row.status,
-      paymentMethod: row.payment_method,
-      totalAmount: num(row.total_amount),
+      id: order.id,
+      createdAt: order.createdAt,
+      status: order.status,
+      paymentMethod: order.paymentMethod,
+      totalAmount: order.totalAmount,
+      customerName: str(order.customerName, 100),
+      items: order.items.slice(0, 30).map(item => ({
+        title: str(item.title, 160),
+        titleBn: str(item.titleBn, 160),
+        size: str(item.size, 80),
+      })),
     },
   }, 200, privateHeaders);
 });

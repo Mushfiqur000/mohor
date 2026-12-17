@@ -79,6 +79,7 @@ dl {
 
 dt { color: #84776c; }
 dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+#invoice-products { white-space: pre-line; }
 .payment-note { margin: 4px 0 0; color: #84776c; font-size: 12px; line-height: 1.6; }
 
 .home-link {
