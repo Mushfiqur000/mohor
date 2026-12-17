@@ -39,6 +39,14 @@
 .success-steps { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--s3); counter-reset: s; }
 .success-steps li { display: grid; grid-template-columns: 22px 1fr; gap: var(--s3); align-items: start; font-size: var(--text-sm); color: var(--ink-2); }
 .success-steps .icon { color: var(--brass); }
+.success-callout { display: grid; grid-template-columns: 24px 1fr; gap: var(--s3); align-items: start; margin-bottom: var(--s4); padding: var(--s4); border: 1px solid color-mix(in srgb, var(--maroon) 35%, var(--line)); border-left: 4px solid var(--maroon); border-radius: var(--radius); background: color-mix(in srgb, var(--maroon) 7%, var(--card)); color: var(--ink); }
+.success-callout > .icon { color: var(--maroon); }
+.success-callout strong { color: var(--maroon); font-size: var(--text-md); }
+.success-callout .success-callout-emphasis { padding-inline: 2px; background: var(--brass-tint); }
+.success-callout p { margin: var(--s1) 0 0; color: var(--ink-2); font-size: var(--text-sm); line-height: 1.65; }
+.success-receipt { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s3); }
+.success-receipt .panel-title { margin-bottom: var(--s1); }
+.success-receipt p { margin-bottom: 0; }
 .success-cta { justify-content: center; }
 .success-help { text-align: center; display: grid; gap: var(--s3); justify-items: center; color: var(--muted); }
 @media (min-width: 900px) { .order-grid { grid-template-columns: 1fr 1fr; padding-bottom: var(--s8); } }

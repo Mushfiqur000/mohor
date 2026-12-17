@@ -1701,6 +1701,11 @@ route('POST', '/api/orders', async c => {
     totalAmount: priced.total, status: 'Pending', paymentMethod: 'Cash on Delivery', note, channel,
     createdAt: now.toISOString(),
   };
+  const invoiceKey = await hmacKey(invoiceSecret(c.env));
+  const receiptOrder = {
+    ...order,
+    invoiceVerificationUrl: await invoiceVerificationUrl(order.id, c.request, c.env, invoiceKey),
+  };
 
   const writes = [insertStmt(c.env, 'orders', {
     id: order.id, ...(tableColumns.get('orders').has('order_id') ? { order_id: order.id } : {}),
@@ -1741,7 +1746,7 @@ route('POST', '/api/orders', async c => {
     contents: order.items.map(i => ({ id: i.id, quantity: i.qty, item_price: i.price })), sourceUrl: `${origin}/cart`,
   }));
 
-  return c.json({ success: true, order }, 201);
+  return c.json({ success: true, order: receiptOrder }, 201);
 });
 
 route('GET', '/api/orders', async c => {
@@ -1751,7 +1756,13 @@ route('GET', '/api/orders', async c => {
     const row = await c.env.DB.prepare('SELECT * FROM orders WHERE id = ? LIMIT 1').bind(id).first();
     const order = row && normalizeOrder(row);
     if (!order || (user.role !== 'admin' && order.userId !== user.id)) throw new HttpError(404, 'Order not found.');
-    return c.json({ order });
+    const key = await hmacKey(invoiceSecret(c.env));
+    return c.json({
+      order: {
+        ...order,
+        invoiceVerificationUrl: await invoiceVerificationUrl(order.id, c.request, c.env, key),
+      },
+    });
   }
   // Older rows may have been stored with the email instead of the id.
   const { results = [] } = await c.env.DB.prepare('SELECT * FROM orders WHERE user_id = ? OR (user_id IS NULL AND lower(user_email) = ?) OR user_id = ?')
