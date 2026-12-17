@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#FAF6F0">
+<title>Verify invoice — MOHOR</title>
+<link rel="icon" href="/assets/favicon-32.png">
+<link rel="stylesheet" href="/assets/css/verify-invoice.css">
+<script type="module" src="/assets/js/pages/verify-invoice.js"></script>
+</head>
+<body>
+<main class="verify-page">
+  <a class="brand" href="/" aria-label="MOHOR home">MOHOR</a>
+  <section class="verify-card" aria-live="polite">
+    <p class="eyebrow" id="verify-label">Invoice verification</p>
+    <div class="status-icon" id="verify-icon" aria-hidden="true">…</div>
+    <h1 id="verify-title">Checking invoice</h1>
+    <p class="message" id="verify-message">Please wait while we check this invoice with MOHOR.</p>
+    <dl id="invoice-details" hidden>
+      <dt>Invoice number</dt><dd id="invoice-id"></dd>
+      <dt>Order date</dt><dd id="invoice-date"></dd>
+      <dt>Current order status</dt><dd id="invoice-status"></dd>
+      <dt>Payment method</dt><dd id="invoice-payment"></dd>
+      <dt>Total</dt><dd id="invoice-total"></dd>
+    </dl>
+    <p class="payment-note" id="payment-note">This page verifies the order record; it does not confirm payment or collection.</p>
+    <a class="home-link" href="/">Return to MOHOR</a>
+  </section>
+  <p class="footer">MOHOR Clothings · Sylhet, Bangladesh</p>
+</main>
+</body>
+</html>
