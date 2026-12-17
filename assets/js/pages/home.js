@@ -203,7 +203,7 @@ function renderProducts() {
   const pool = live.length ? live : products;
   const flagged = pool.filter(p => p.featured);
   const featured = (flagged.length >= 4 ? flagged : [...flagged, ...pool.filter(p => !p.featured)]).slice(0, 8);
-  renderGrid(featuredEl, featured, { eagerCount: 0 });
+  renderGrid(featuredEl, featured, { eagerCount: 0, coverImageFor: p => p.featuredImage });
   const newest = [...products].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))).slice(0, 10);
   $('#new-section').hidden = newest.length < 3;
   mount($('#new-grid'), newest.map(p => productCard(p)));

@@ -15,13 +15,16 @@ import { prefersReducedMotion } from './dom.js';
 
 const PLACEHOLDER = '/assets/image-placeholder.svg';
 
-/** @param {any} p @param {{ eager?: boolean }} [opts] */
-export function productCard(p, { eager = false } = {}) {
+/** @param {any} p @param {{ eager?: boolean, coverImage?: string }} [opts] */
+export function productCard(p, { eager = false, coverImage = '' } = {}) {
   const { price, original, percent } = pricing(p);
   const available = inStock(p);
   const stock = totalStock(p);
   const saved = wish.has(p.id);
-  const slides = imagesOf(p).slice(0, 6);
+  const gallery = imagesOf(p);
+  const slides = coverImage
+    ? [coverImage, ...gallery.filter(image => image !== coverImage).slice(0, 5)]
+    : gallery.slice(0, 6);
   if (!slides.length) slides.push(PLACEHOLDER);
   const first = imgAttrs(slides[0], IMG.card);
   const colors = colorsOf(p).slice(0, 5);
@@ -222,5 +225,8 @@ export function openQuickAdd(p) {
 
 export function renderGrid(el, products, opts = {}) {
   if (!el) return;
-  el.innerHTML = products.map((p, i) => String(productCard(p, { eager: i < (opts.eagerCount ?? 2) }))).join('');
+  el.innerHTML = products.map((p, i) => String(productCard(p, {
+    eager: i < (opts.eagerCount ?? 2),
+    coverImage: opts.coverImageFor?.(p) || '',
+  }))).join('');
 }

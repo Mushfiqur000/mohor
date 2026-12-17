@@ -1,4 +1,4 @@
-import { html, mount, $, $$ } from '/assets/js/core/dom.js';
+import { html, mount, $, $$, safeUrl } from '/assets/js/core/dom.js';
 import { t, extend } from '/assets/js/core/i18n.js';
 import { api } from '/assets/js/core/api.js';
 import { toast, busy } from '/assets/js/core/ui.js';
@@ -12,14 +12,14 @@ extend({
     admCategoryNameBn: 'Name (বাংলা)', admCategoryHintEn: 'Short description (English)', admCategoryHintBn: 'Short description (বাংলা)',
     admCategoryOrder: 'Order', admAddCategory: 'Add category', admRemoveCategory: 'Remove category',
     admCategoryImage: 'Category thumbnail', admCategoryImageUrl: 'Image URL (optional)', admCategoryUpload: 'Upload thumbnail',
-    admCategoryHint: 'Categories appear in the storefront, filters, footer, and product editor. Edit a built-in category using its existing key. On sale remains automatic.', active: 'Active',
+    admCategoryImageClear: 'Use product photo', admCategoryHint: 'Set a separate thumbnail for each category here; it will not change product photos. If left blank, the storefront uses a product photo. Categories also appear in filters, footer, and product editor. Edit a built-in category using its existing key. On sale remains automatic.', active: 'Active',
   },
   bn: {
     admCategories: 'স্টোর ক্যাটাগরি', admCategoryKey: 'কী / স্লাগ', admCategoryNameEn: 'নাম (ইংরেজি)',
     admCategoryNameBn: 'নাম (বাংলা)', admCategoryHintEn: 'সংক্ষিপ্ত বর্ণনা (ইংরেজি)', admCategoryHintBn: 'সংক্ষিপ্ত বর্ণনা (বাংলা)',
     admCategoryOrder: 'ক্রম', admAddCategory: 'ক্যাটাগরি যোগ করুন', admRemoveCategory: 'ক্যাটাগরি সরান',
     admCategoryImage: 'ক্যাটাগরির থাম্বনেইল', admCategoryImageUrl: 'ছবির URL (ঐচ্ছিক)', admCategoryUpload: 'থাম্বনেইল আপলোড',
-    admCategoryHint: 'ক্যাটাগরি storefront, filter, footer এবং product editor-এ দেখাবে। বিল্ট-ইন ক্যাটাগরি বদলাতে একই key ব্যবহার করুন। On sale স্বয়ংক্রিয় থাকবে।', active: 'চালু',
+    admCategoryImageClear: 'পণ্যের ছবি ব্যবহার করুন', admCategoryHint: 'এখানে প্রতিটি ক্যাটাগরির জন্য আলাদা থাম্বনেইল দিন; এতে পণ্যের ছবি বদলাবে না। খালি রাখলে storefront পণ্যের ছবি ব্যবহার করবে। ক্যাটাগরি filter, footer এবং product editor-এও দেখাবে। বিল্ট-ইন ক্যাটাগরি বদলাতে একই key ব্যবহার করুন। On sale স্বয়ংক্রিয় থাকবে।', active: 'চালু',
   },
 });
 
@@ -44,6 +44,7 @@ const categoryRow = category => html`
       <img data-cat-preview src="${category.imageUrl || '/assets/image-placeholder.svg'}" alt="" loading="lazy">
       <label class="btn btn-ghost btn-sm adm-file">${t('admCategoryUpload')}<input type="file" accept="image/*" data-cat-upload></label>
       <input class="input" data-cat-image value="${category.imageUrl || ''}" placeholder="${t('admCategoryImageUrl')}" aria-label="${t('admCategoryImageUrl')}">
+      <button class="btn btn-ghost btn-sm" type="button" data-cat-clear>${t('admCategoryImageClear')}</button>
     </div>
     <label class="check"><input type="checkbox" data-cat-active ${category.active !== false ? 'checked' : ''}> <span>${t('active')}</span></label>
     <button class="btn btn-ghost btn-sm" type="button" data-cat-remove>${t('admRemoveCategory')}</button>
@@ -86,7 +87,12 @@ export async function render() {
       <div class="adm-savebar"><button class="btn btn-primary" type="submit">${t('admSave')}</button></div>
     </form>`);
   const form = $('form', view);
-  form.addEventListener('input', () => { dirty.value = true; });
+  form.addEventListener('input', e => {
+    dirty.value = true;
+    if (e.target.matches('[data-cat-image]')) {
+      e.target.closest('[data-category-row]').querySelector('[data-cat-preview]').src = safeUrl(e.target.value, '/assets/image-placeholder.svg');
+    }
+  });
   $('[data-cat-add]', view).addEventListener('click', () => {
     $('[data-categories]', view).insertAdjacentHTML('beforeend', String(categoryRow({ active: true })));
     dirty.value = true;
@@ -94,6 +100,12 @@ export async function render() {
   view.addEventListener('click', e => {
     if (e.target.closest('[data-cat-remove]')) {
       e.target.closest('[data-category-row]')?.remove();
+      dirty.value = true;
+    }
+    if (e.target.closest('[data-cat-clear]')) {
+      const row = e.target.closest('[data-category-row]');
+      $('[data-cat-image]', row).value = '';
+      $('[data-cat-preview]', row).src = '/assets/image-placeholder.svg';
       dirty.value = true;
     }
   });
