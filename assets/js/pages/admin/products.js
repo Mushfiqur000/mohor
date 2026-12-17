@@ -188,7 +188,7 @@ function toDraft(p) {
     category: p.category || '', sizes, colors, sizeQty, meas, guide: both(p.measurementsGuide),
     details: i18nList(p.details), materials: i18nList(p.materials), care: i18nList(p.care),
     seo: (p.seoKeywords || []).join(', '), featured: Boolean(p.featured), status: p.status || 'active', displayOrder: p.displayOrder ?? 0,
-    images: [...(p.images || [])], thumbnail: p.thumbnail || '',
+    images: [...(p.images || [])], thumbnail: p.thumbnail || '', featuredImage: p.featuredImage || '',
   };
 }
 
@@ -202,6 +202,7 @@ function collect(form, d) {
   d.guide = { en: f('guide_en'), bn: f('guide_bn') };
   for (const k of ['details', 'materials', 'care']) d[k] = { en: lines(f(`${k}_en`)), bn: lines(f(`${k}_bn`)) };
   d.seo = f('seo'); d.featured = form.elements.featured.checked; d.status = f('status'); d.displayOrder = f('displayOrder');
+  d.featuredImage = f('featuredImage').trim();
   const sizes = f('sizes').split(',').map(s => s.trim()).filter(Boolean);
   d.sizes = sizes.length ? [...new Set(sizes)] : ['Standard'];
   $$('[data-color-row]', form).forEach(row => {
@@ -228,6 +229,7 @@ function payload(d) {
     sizeMeasurements: Object.fromEntries(d.sizes.filter(s => d.meas[s] && (d.meas[s].en || d.meas[s].bn)).map(s => [s, d.meas[s]])),
     seoKeywords: d.seo.split(',').map(s => s.trim()).filter(Boolean), featured: d.featured, status: d.status, displayOrder: Number(d.displayOrder) || 0,
     images: d.images, thumbnail: d.thumbnail && d.images.includes(d.thumbnail) ? d.thumbnail : (d.images[0] || ''),
+    featuredImage: d.featuredImage,
   };
   if (!d.colors.length) { out.sizeQuantities = sizeQuantities; out.quantity = Object.values(sizeQuantities).reduce((a, b) => a + b, 0); }
   if (d.id) out.id = d.id;
@@ -260,6 +262,19 @@ function editor(view, product) {
         <label class="field"><span>${t('admStatus')}</span><select class="select" name="status">${PRODUCT_STATUSES.map(s => html`<option value="${s}" ${d.status === s ? 'selected' : ''}>${pStatusLabel(s)}</option>`)}</select></label>
         <label class="field"><span>${t('admOrderNo')}</span><input class="input" name="displayOrder" type="number" value="${d.displayOrder}"></label>
         <label class="check adm-check-pad"><input type="checkbox" name="featured" ${d.featured ? 'checked' : ''}> <span>${t('admFeatured')}</span></label>
+      </section>
+
+      <section class="panel stack">
+        <h3 class="panel-title">${t('admFeaturedImage')}</h3>
+        <p class="muted adm-small">${t('admFeaturedImageHint')}</p>
+        <div class="adm-featured-image">
+          <img data-featured-preview src="${safeUrl(d.featuredImage, '/assets/image-placeholder.svg')}" alt="" loading="lazy">
+          <div class="adm-toolbar">
+            <label class="btn btn-ghost btn-sm adm-file">${t('admFeaturedImageUpload')}<input type="file" accept="image/*" data-featured-upload></label>
+            <input class="input" type="url" name="featuredImage" data-featured-image value="${d.featuredImage}" placeholder="${t('admImageUrl')}" aria-label="${t('admFeaturedImage')}">
+            <button class="btn btn-ghost btn-sm" type="button" data-featured-clear>${t('admFeaturedImageClear')}</button>
+          </div>
+        </div>
       </section>
 
       <section class="panel stack">
@@ -335,6 +350,9 @@ function editor(view, product) {
   for (const type of ['pointerdown', 'mousedown', 'click']) view.addEventListener(type, keepMeasurementEvent, true);
   view.addEventListener('input', e => {
     dirty.value = true;
+    if (e.target.matches('[data-featured-image]')) {
+      $('[data-featured-preview]', view).src = safeUrl(e.target.value, '/assets/image-placeholder.svg');
+    }
     if (e.target.matches('[data-stock]')) {
       collect(form(), d);
       const total = d.colors.length ? d.colors.reduce((s, c) => s + d.sizes.reduce((a, z) => a + Number(c.stock[z] || 0), 0), 0) : d.sizes.reduce((a, z) => a + Number(d.sizeQty[z] || 0), 0);
@@ -344,6 +362,7 @@ function editor(view, product) {
   view.addEventListener('change', e => {
     if (e.target.matches('[data-sizes], .c-en, .c-hex')) structural(() => {});
     if (e.target.matches('[data-upload]')) upload(e.target);
+    if (e.target.matches('[data-featured-upload]')) uploadFeatured(e.target);
   });
   view.addEventListener('dragstart', e => {
     const item = e.target.closest('[data-img-index]');
@@ -386,6 +405,7 @@ function editor(view, product) {
     else if (el.dataset.imgMove) structural(() => { const i = Number(el.dataset.i), j = i + Number(el.dataset.imgMove); if (j >= 0 && j < d.images.length) [d.images[i], d.images[j]] = [d.images[j], d.images[i]]; });
     else if (el.dataset.imgThumb !== undefined) structural(() => { d.thumbnail = d.images[Number(el.dataset.imgThumb)]; });
     else if (el.dataset.imgDel !== undefined) structural(() => { const [gone] = d.images.splice(Number(el.dataset.imgDel), 1); if (d.thumbnail === gone) d.thumbnail = ''; });
+    else if (el.matches('[data-featured-clear]')) structural(() => { d.featuredImage = ''; });
     else if (el.matches('[data-img-add]')) {
       const url = safeUrl($('[data-img-url]', view).value);
       if (!/^https?:|^\//.test(url)) { toast('URL?', { type: 'error' }); return; }
@@ -408,6 +428,21 @@ function editor(view, product) {
       } catch (error) { fail(error); }
     }
     dirty.value = true; draw();
+  }
+  async function uploadFeatured(input) {
+    const file = input.files?.[0];
+    if (!file) return;
+    collect(form(), d);
+    const label = input.closest('.adm-file');
+    const restore = busy(label);
+    try {
+      const base = (d.title.en || 'product').toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      d.featuredImage = await uploadImage(file, `${base}-featured`);
+      dirty.value = true;
+    } catch (error) { fail(error); }
+    restore();
+    input.value = '';
+    draw();
   }
   view.addEventListener('submit', async e => {
     e.preventDefault();

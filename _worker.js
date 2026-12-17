@@ -31,6 +31,7 @@ const JSON_FIELDS = new Set([
 const PRODUCT_COLUMNS = {
   title: 'TEXT', description: 'TEXT', price: 'REAL', originalPrice: 'REAL', regularPrice: 'REAL',
   salePrice: 'REAL', onSale: 'INTEGER', category: 'TEXT', images: 'TEXT', thumbnail: 'TEXT',
+  featuredImage: 'TEXT',
   sizes: 'TEXT', colors: 'TEXT', sizeQuantities: 'TEXT', variantStock: 'TEXT', sizeMeasurements: 'TEXT',
   measurementsGuide: 'TEXT', details: 'TEXT', materials: 'TEXT', care: 'TEXT', seoKeywords: 'TEXT',
   quantity: 'INTEGER', displayOrder: 'INTEGER', featured: 'INTEGER', status: 'TEXT',
@@ -567,11 +568,14 @@ function colorSwatches(product) {
 }
 
 /** Same markup as assets/js/core/cards.js productCard(), so hydration causes no jump. */
-function cardHtml(product, settings, { eager = false } = {}) {
+function cardHtml(product, settings, { eager = false, coverImage = '' } = {}) {
   const title = String(product.title?.en || product.title || product.id);
   const id = escapeHtml(product.id);
   const url = `/product?id=${encodeURIComponent(product.id)}`;
-  const slides = productImages(product, 6);
+  const gallery = productImages(product);
+  const slides = coverImage
+    ? [coverImage, ...gallery.filter(image => image !== coverImage).slice(0, 5)]
+    : gallery.slice(0, 6);
   if (!slides.length) slides.push('/assets/image-placeholder.svg');
   const { price, original, percent } = displayPricing(product, settings);
   const available = productHasStock(product);
@@ -696,7 +700,7 @@ async function homeHtml(request, env) {
   const asset = await assetHtml(env, request, '/');
   if (!asset) return null;
   let page = (await asset.text())
-    .replace(/<div class="grid" id="featured-grid">\s*<\/div>/, `<div class="grid" id="featured-grid">${featuredProducts.map(product => cardHtml(product, settings)).join('')}</div>`)
+    .replace(/<div class="grid" id="featured-grid">\s*<\/div>/, `<div class="grid" id="featured-grid">${featuredProducts.map(product => cardHtml(product, settings, { coverImage: product.featuredImage })).join('')}</div>`)
     .replace(/<div class="rail" id="new-grid">\s*<\/div>/, `<div class="rail" id="new-grid">${newestProducts.map(product => cardHtml(product, settings)).join('')}</div>`);
   if (bannerImage) {
     const title = bannerTitle(banner.title);
@@ -955,6 +959,7 @@ function normalizeProduct(row, env = {}) {
     images: (Array.isArray(p.images) ? p.images : (p.images ? [String(p.images)] : []))
       .filter(i => typeof i === 'string').map(i => publicImageUrl(i, env)).filter(Boolean),
     thumbnail: publicImageUrl(p.thumbnail, env),
+    featuredImage: publicImageUrl(p.featuredImage, env),
     sizes: Array.isArray(p.sizes) && p.sizes.length ? p.sizes.map(String) : ['Standard'],
     quantity: num(p.quantity),
     displayOrder: num(p.displayOrder),
@@ -1404,6 +1409,7 @@ function sanitizeProductInput(input, env = {}) {
   if ('originalPrice' in input) out.originalPrice = Math.max(0, Math.round(num(input.originalPrice)));
   if ('images' in input) out.images = (Array.isArray(input.images) ? input.images : []).map(value => imageKey(value, env)).filter(Boolean).slice(0, 20);
   if ('thumbnail' in input) out.thumbnail = imageKey(input.thumbnail, env);
+  if ('featuredImage' in input) out.featuredImage = imageKey(input.featuredImage, env);
   if ('sizes' in input) out.sizes = (Array.isArray(input.sizes) ? input.sizes : []).map(s => str(s, 30)).filter(Boolean).slice(0, 20);
   if ('colors' in input) {
     const clean = list => (Array.isArray(list) ? list : []).slice(0, 30).map(c => (typeof c === 'string'

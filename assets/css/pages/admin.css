@@ -140,6 +140,9 @@
 .adm-images li.is-dragging { opacity: 0.45; border-color: var(--brass); }
 .adm-images li.is-thumb { border-color: var(--maroon); box-shadow: 0 0 0 2px var(--maroon-tint); }
 .adm-images img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; display: block; }
+.adm-featured-image { display: grid; grid-template-columns: minmax(100px, 180px) minmax(0, 1fr); gap: var(--s3); align-items: start; }
+.adm-featured-image > img { width: 100%; aspect-ratio: 4 / 5; object-fit: cover; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--paper-2); }
+.adm-featured-image .adm-toolbar { align-items: start; }
 .adm-thumb-badge { position: absolute; top: 6px; left: 6px; }
 .adm-img-remove { position: absolute; top: 6px; right: 6px; z-index: 2; display: grid; place-items: center; width: 30px; height: 30px;
   padding: 0; border: 0; border-radius: 50%; background: rgb(24 16 12 / 0.78); color: #fff; cursor: pointer; }
