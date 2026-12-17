@@ -40,6 +40,10 @@ async function verifyInvoice() {
     title.textContent = 'Invoice verified';
     message.textContent = 'This invoice matches an order recorded by MOHOR. The details below show its current order status.';
     document.querySelector('#invoice-id').textContent = invoice.id;
+    document.querySelector('#invoice-customer').textContent = invoice.customerName || '—';
+    document.querySelector('#invoice-products').textContent = (invoice.items || [])
+      .map(item => `${item.title || item.titleBn || 'Item'} — ${item.size || 'Standard'}`)
+      .join('\n') || '—';
     document.querySelector('#invoice-date').textContent = invoice.createdAt
       ? new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'Asia/Dhaka' }).format(new Date(invoice.createdAt))
       : '—';
