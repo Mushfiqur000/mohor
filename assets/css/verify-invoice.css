@@ -1,0 +1,99 @@
+:root {
+  color-scheme: light;
+  font-family: Georgia, 'Times New Roman', serif;
+  color: #1f1915;
+  background: #faf6f0;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; min-height: 100vh; }
+
+.verify-page {
+  width: min(100% - 32px, 560px);
+  margin: 0 auto;
+  padding: 48px 0 24px;
+}
+
+.brand {
+  display: block;
+  width: fit-content;
+  margin: 0 auto 32px;
+  color: #6b1e2e;
+  font-size: 24px;
+  letter-spacing: .22em;
+  text-decoration: none;
+}
+
+.verify-card {
+  padding: 32px;
+  border: 1px solid #e6dccf;
+  background: #fffdfa;
+  text-align: center;
+}
+
+.eyebrow {
+  margin: 0;
+  color: #84776c;
+  font: 600 11px/1.5 Arial, sans-serif;
+  letter-spacing: .16em;
+  text-transform: uppercase;
+}
+
+.status-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  margin: 20px auto 12px;
+  place-items: center;
+  border: 1px solid #d5c9ba;
+  border-radius: 50%;
+  color: #84776c;
+  font: 24px/1 Arial, sans-serif;
+}
+
+.verify-card.is-valid .status-icon {
+  border-color: #426a45;
+  color: #426a45;
+}
+
+.verify-card.is-invalid .status-icon {
+  border-color: #9b3434;
+  color: #9b3434;
+}
+
+h1 { margin: 0; font-size: clamp(24px, 6vw, 32px); font-weight: 400; }
+.message { margin: 10px 0 24px; color: #665c53; line-height: 1.6; }
+
+dl {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px 20px;
+  margin: 0;
+  padding: 20px 0;
+  border-top: 1px solid #e6dccf;
+  text-align: left;
+}
+
+dt { color: #84776c; }
+dd { margin: 0; font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+.payment-note { margin: 4px 0 0; color: #84776c; font-size: 12px; line-height: 1.6; }
+
+.home-link {
+  display: inline-block;
+  margin-top: 24px;
+  padding: 11px 20px;
+  background: #6b1e2e;
+  color: #fff;
+  text-decoration: none;
+}
+
+.footer { margin: 20px 0 0; color: #84776c; font-size: 12px; text-align: center; }
+
+@media (max-width: 480px) {
+  .verify-page { padding-top: 32px; }
+  .verify-card { padding: 24px 18px; }
+  dl { gap: 10px 12px; font-size: 14px; }
+}

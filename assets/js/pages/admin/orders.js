@@ -5,6 +5,7 @@ import { money, number, dateTime } from '/assets/js/core/format.js';
 import { icon, toast, sheet, busy } from '/assets/js/core/ui.js';
 import { STATUSES, statusClass, fail, ask, csvDownload, waNumber, loadingView, errorView, freshView } from './shared.js';
 import { thumbImage } from '/assets/js/core/catalog.js';
+import { qrSvgData } from '/assets/js/core/qr.js';
 
 const PER_PAGE = 25;
 const state = { orders: [], q: '', status: '', from: '', to: '', page: 1, selected: new Set() };
@@ -166,13 +167,20 @@ export function openOrder(id, view, list = state.orders, onChange) {
 }
 
 export function printInvoice(o) {
+  if (!o.invoiceVerificationUrl) {
+    toast('Invoice verification is unavailable. Refresh the orders list and try again.', { type: 'error' });
+    return;
+  }
+  const qr = qrSvgData(o.invoiceVerificationUrl);
+  const isCod = /^(cash on delivery|cod)$/i.test(String(o.paymentMethod || '').trim());
   const w = window.open('', '_blank', 'width=720,height=900');
   if (!w) { toast('Allow pop-ups to print.', { type: 'error' }); return; }
   const tk = n => `৳${Math.round(Number(n) || 0).toLocaleString('en-IN')}`;
   const doc = html`<!doctype html><html><head><meta charset="utf-8"><title>Invoice #${o.id}</title><style>
-    body{font:14px/1.5 Georgia,serif;color:#1f1915;margin:32px}h1{font-weight:400;letter-spacing:.2em;margin:0}table{width:100%;border-collapse:collapse;margin:20px 0}
+    body{font:14px/1.5 Georgia,serif;color:#1f1915;margin:32px}.watermark{position:fixed;inset:0;display:grid;place-items:center;z-index:0;pointer-events:none;color:rgba(107,30,46,.08);font:700 100px/1 Arial,sans-serif;letter-spacing:.2em;transform:rotate(-30deg)}.invoice{position:relative;z-index:1}h1{font-weight:400;letter-spacing:.2em;margin:0}table{width:100%;border-collapse:collapse;margin:20px 0}
     td,th{padding:8px;border-bottom:1px solid #e6dccf;text-align:left}td.r,th.r{text-align:right}.muted{color:#84776c}.tot td{border:0}.head{display:flex;justify-content:space-between;border-bottom:2px solid #6b1e2e;padding-bottom:12px}
-  </style></head><body>
+    .verify{display:flex;align-items:center;gap:14px;margin-top:24px;padding-top:14px;border-top:1px solid #e6dccf}.verify img{width:128px;height:128px}.verify p{margin:0}.verify a{color:#6b1e2e;word-break:break-all;font-size:11px}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+  </style></head><body><div class="watermark" aria-hidden="true">MOHOR</div><main class="invoice">
     <div class="head"><div><h1>MOHOR</h1><div class="muted">Sylhet</div></div><div><strong>${t('admInvoice')} #${o.id}</strong><br><span class="muted">${dateTime(o.createdAt)}</span><br>${o.status}</div></div>
     <p><strong>${o.customerName}</strong><br>${o.customerPhone}<br>${o.deliveryAddress}</p>
     <table><thead><tr><th>Item</th><th>Qty</th><th class="r">Price</th><th class="r">Total</th></tr></thead><tbody>
@@ -180,7 +188,10 @@ export function printInvoice(o) {
     </tbody><tbody class="tot"><tr><td colspan="3" class="r">Subtotal</td><td class="r">${tk(o.subtotal)}</td></tr>
     ${o.discount ? html`<tr><td colspan="3" class="r">Discount</td><td class="r">−${tk(o.discount)}</td></tr>` : ''}
     <tr><td colspan="3" class="r">Delivery</td><td class="r">${tk(o.deliveryFee)}</td></tr><tr><td colspan="3" class="r"><strong>Total (${o.paymentMethod})</strong></td><td class="r"><strong>${tk(o.totalAmount)}</strong></td></tr></tbody></table>
-    ${o.note ? html`<p class="muted">Note: ${o.note}</p>` : ''}<p class="muted">${t('admThanks')}</p></body></html>`;
+    ${o.note ? html`<p class="muted">Note: ${o.note}</p>` : ''}<p class="muted">${t('admThanks')}</p>
+    <p class="muted">${isCod ? 'Cash-on-delivery payment is due on delivery. This invoice does not confirm payment or collection.' : 'This invoice does not confirm payment or collection.'}</p>
+    <section class="verify"><img src="${qr}" alt="QR code to verify this MOHOR invoice"><p><strong>Verify this invoice</strong><br>Scan to check the order's authenticity and current status.<br><a href="${o.invoiceVerificationUrl}">${o.invoiceVerificationUrl}</a></p></section>
+  </main></body></html>`;
   w.document.open(); w.document.write(String(doc)); w.document.close();
   w.focus(); setTimeout(() => w.print(), 300);
 }

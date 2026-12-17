@@ -9,6 +9,7 @@
 //   IMAGES          optional R2 bucket for product/banner uploads
 // Secrets (wrangler secret put … / dashboard → Settings → Variables)
 //   JWT_SECRET            required — signs login tokens
+//   INVOICE_SECRET        optional long-lived key for invoice links; keep stable
 //   ADMIN_PASSWORD        required — bootstrap/recovery password for ADMIN_EMAIL
 //   TELEGRAM_BOT_TOKEN    order alerts to the owner
 //   TELEGRAM_CHAT_ID
@@ -886,6 +887,23 @@ function publicOrigin(request, env) {
   return String(env.PUBLIC_ORIGIN || new URL(request.url).origin).replace(/\/+$/, '');
 }
 
+function invoiceSecret(env) {
+  const secret = env.INVOICE_SECRET || env.JWT_SECRET;
+  if (!secret || secret.length < 16) throw new HttpError(500, 'Server is not configured (invoice signing secret).');
+  return secret;
+}
+
+async function invoiceSignature(id, key) {
+  return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(`mohor-invoice-v1:${id}`)));
+}
+
+async function invoiceVerificationUrl(id, request, env, key) {
+  const url = new URL('/verify-invoice', publicOrigin(request, env));
+  url.searchParams.set('id', id);
+  url.searchParams.set('sig', await invoiceSignature(id, key));
+  return url.href;
+}
+
 function publicImageUrl(value, env) {
   const raw = String(value || '').trim();
   if (!raw) return '';
@@ -1753,10 +1771,54 @@ route('POST', '/api/orders/track', async c => {
   return c.json({ order });
 });
 
+route('GET', '/api/orders/verify', async c => {
+  await c.rateLimit('invoice-verify', 60, 60);
+  const id = c.url.searchParams.get('id') || '';
+  const signature = c.url.searchParams.get('sig') || '';
+  let valid = /^[A-Za-z0-9_-]{1,40}$/.test(id) && /^[A-Za-z0-9_-]{43}$/.test(signature);
+  if (valid) {
+    const key = await hmacKey(invoiceSecret(c.env));
+    valid = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      b64urlDecode(signature),
+      enc.encode(`mohor-invoice-v1:${id}`),
+    );
+  }
+  const privateHeaders = {
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow',
+  };
+  if (!valid) return c.json({ verified: false }, 200, privateHeaders);
+
+  const row = await c.env.DB.prepare(
+    'SELECT id, created_at, status, payment_method, total_amount FROM orders WHERE id = ? LIMIT 1',
+  ).bind(id).first();
+  if (!row) return c.json({ verified: false }, 200, privateHeaders);
+  return c.json({
+    verified: true,
+    invoice: {
+      id: row.id,
+      createdAt: row.created_at,
+      status: row.status,
+      paymentMethod: row.payment_method,
+      totalAmount: num(row.total_amount),
+    },
+  }, 200, privateHeaders);
+});
+
 route('GET', '/api/admin/orders', async c => {
   await c.requireAdmin();
   const { results = [] } = await c.env.DB.prepare('SELECT * FROM orders').all();
-  return c.json({ orders: results.map(normalizeOrder).sort(orderSort) });
+  const orders = results.map(normalizeOrder).sort(orderSort);
+  const key = await hmacKey(invoiceSecret(c.env));
+  return c.json({
+    orders: await Promise.all(orders.map(async order => ({
+      ...order,
+      invoiceVerificationUrl: await invoiceVerificationUrl(order.id, c.request, c.env, key),
+    }))),
+  });
 });
 
 const STATUS_COPY = {
@@ -1949,6 +2011,17 @@ export default {
   async fetch(request, env, ctx) {
     const c = createContext(request, env, ctx);
     const { url } = c;
+
+    if ((url.pathname === '/verify-invoice' || url.pathname === '/verify-invoice/')
+      && (request.method === 'GET' || request.method === 'HEAD')) {
+      const pageUrl = new URL('/verify-invoice.html', url);
+      const response = await env.ASSETS.fetch(new Request(pageUrl, { method: request.method }));
+      const headers = new Headers(response.headers);
+      headers.set('Cache-Control', 'no-store');
+      headers.set('Referrer-Policy', 'no-referrer');
+      headers.set('X-Robots-Tag', 'noindex, nofollow');
+      return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+    }
 
     if (url.pathname === '/sitemap.xml' && (request.method === 'GET' || request.method === 'HEAD')) {
       try {
