@@ -99,7 +99,7 @@ function draw(view) {
       <li class="adm-row" data-open-order="${o.id}" tabindex="0">
         <input type="checkbox" class="adm-pick" data-pick="${o.id}" aria-label="#${o.id}" ${state.selected.has(o.id) ? 'checked' : ''}>
         <div class="adm-row-main">
-          <div class="adm-row-top"><strong>#${o.id}</strong><span class="${statusClass(o.status)}">${o.status}</span></div>
+          <div class="adm-row-top"><strong>#${o.id}</strong><span class="${statusClass(o.status)}">${o.status}</span>${o.blockedPhone ? html`<span class="badge badge-ink">${t('admPhoneBlocked')}</span>` : ''}</div>
           <div>${o.customerName} · <span class="muted">${o.customerPhone}</span></div>
           <div class="muted adm-small">${o.items.map(itemLine).join(', ')}</div>
         </div>
@@ -137,6 +137,7 @@ export function openOrder(id, view, list = state.orders, onChange) {
       <div class="adm-contact">
         <a class="btn btn-ghost btn-sm" href="tel:${o.customerPhone}">${icon('phone', 16)} ${t('admCall')}</a>
         <a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="https://wa.me/${waNumber(o.customerPhone)}?text=${encodeURIComponent(`Hello ${o.customerName}, this is MOHOR about your order #${o.id}.`)}">${icon('whatsapp', 16)} ${t('admWhatsApp')}</a>
+        <button class="btn ${o.blockedPhone ? 'btn-ghost' : 'btn-danger'} btn-sm" type="button" data-toggle-phone-block>${o.blockedPhone ? t('admUnblockPhone') : t('admBlockPhone')}</button>
         <button class="btn btn-ghost btn-sm" type="button" data-print>${t('admPrint')}</button>
       </div>
       <h3 class="panel-title">${t('admItems')}</h3>
@@ -157,6 +158,19 @@ export function openOrder(id, view, list = state.orders, onChange) {
     const status = e.target.value;
     try { await api.put('/api/admin/orders', { id: o.id, status }); o.status = status; toast(t('admUpdated'), { type: 'success' }); s.close(); refresh(); }
     catch (error) { e.target.value = o.status; fail(error); }
+  });
+  $('[data-toggle-phone-block]', s.el).addEventListener('click', async e => {
+    const blocked = !o.blockedPhone;
+    const action = blocked ? 'admBlockPhone' : 'admUnblockPhone';
+    const question = blocked ? 'admBlockPhoneQ' : 'admUnblockPhoneQ';
+    if (!(await ask(t(question), blocked, t(action)))) return;
+    const restore = busy(e.currentTarget);
+    try {
+      await api.put('/api/admin/blocked-phones', { phone: o.customerPhone, blocked });
+      toast(t('admUpdated'), { type: 'success' });
+      s.close();
+      refresh();
+    } catch (error) { restore(); fail(error); }
   });
   $('[data-print]', s.el).addEventListener('click', () => printInvoice(o));
   $('[data-del-order]', s.el).addEventListener('click', async () => {
