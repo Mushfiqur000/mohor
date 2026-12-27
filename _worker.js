@@ -57,6 +57,10 @@ const SCHEMA = {
       discount: 'REAL', total_amount: 'REAL', status: 'TEXT', payment_method: 'TEXT', note: 'TEXT',
       channel: 'TEXT', created_at: 'TEXT', updated_at: 'TEXT' },
   },
+  blocked_phones: {
+    create: `CREATE TABLE IF NOT EXISTS blocked_phones (phone TEXT PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`,
+    columns: {},
+  },
   banners: {
     create: `CREATE TABLE IF NOT EXISTS banners (id TEXT PRIMARY KEY)`,
     columns: { title: 'TEXT', subtitle: 'TEXT', imageUrl: 'TEXT', link: 'TEXT', buttonText: 'TEXT',
@@ -1673,6 +1677,7 @@ route('POST', '/api/orders/quote', async c => {
 route('POST', '/api/orders', async c => {
   await c.rateLimit('order', 6, 3600);
   const input = await c.body();
+  await ensureSchema(c.env);
   const user = await c.currentUser();
   const name = str(input.customerName, 100);
   const phone = normalizePhone(input.customerPhone);
@@ -1682,6 +1687,9 @@ route('POST', '/api/orders', async c => {
   const channel = input.channel === 'whatsapp' ? 'whatsapp' : 'website';
   if (!name) throw new HttpError(400, 'Please enter your name.');
   if (!isBdPhone(phone)) throw new HttpError(400, 'Please enter a valid 11-digit mobile number (01XXXXXXXXX).');
+  if (await c.env.DB.prepare('SELECT 1 FROM blocked_phones WHERE phone = ? LIMIT 1').bind(phone).first()) {
+    throw new HttpError(403, 'Orders are not accepted from this phone number. Please contact MOHOR if you believe this is a mistake.');
+  }
   if (address.length < 8) throw new HttpError(400, 'Please enter your full delivery address.');
   if (input.acceptPolicy !== true) throw new HttpError(400, 'Please accept the delivery & return policy.');
 
@@ -1834,15 +1842,36 @@ route('GET', '/api/orders/verify', async c => {
 
 route('GET', '/api/admin/orders', async c => {
   await c.requireAdmin();
+  await ensureSchema(c.env);
   const { results = [] } = await c.env.DB.prepare('SELECT * FROM orders').all();
+  const { results: blockedRows = [] } = await c.env.DB.prepare('SELECT phone FROM blocked_phones').all();
+  const blockedPhones = new Set(blockedRows.map(row => normalizePhone(row.phone)));
   const orders = results.map(normalizeOrder).sort(orderSort);
   const key = await hmacKey(invoiceSecret(c.env));
   return c.json({
     orders: await Promise.all(orders.map(async order => ({
       ...order,
+      blockedPhone: blockedPhones.has(normalizePhone(order.customerPhone)),
       invoiceVerificationUrl: await invoiceVerificationUrl(order.id, c.request, c.env, key),
     }))),
   });
+});
+
+route('PUT', '/api/admin/blocked-phones', async c => {
+  await c.requireAdmin();
+  await ensureSchema(c.env);
+  const input = await c.body();
+  const phone = normalizePhone(input.phone);
+  if (!isBdPhone(phone)) throw new HttpError(400, 'Please provide a valid BD mobile number.');
+  if (input.blocked === true) {
+    await c.env.DB.prepare('INSERT OR IGNORE INTO blocked_phones (phone, created_at) VALUES (?, ?)')
+      .bind(phone, new Date().toISOString()).run();
+  } else if (input.blocked === false) {
+    await c.env.DB.prepare('DELETE FROM blocked_phones WHERE phone = ?').bind(phone).run();
+  } else {
+    throw new HttpError(400, 'Choose whether to block or unblock this phone number.');
+  }
+  return c.json({ success: true });
 });
 
 const STATUS_COPY = {

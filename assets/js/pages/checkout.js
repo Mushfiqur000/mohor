@@ -246,6 +246,7 @@ async function whatsappOrder() {
       toast(error.message || t('errorGeneric'), { type: 'error' });
       return;
     }
+    if (error.status !== 0) { toast(error.message || t('errorGeneric'), { type: 'error' }); return; }
     whatsappMessageOnly();
   }
 }
